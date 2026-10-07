@@ -112,7 +112,7 @@ public @interface ServiceTest {
                             && ((ParameterizedType) parameterType).getActualTypeArguments()[0] == ServiceInfo.class) {
                         return Arguments.of(services);
                     }
-                    throw new IllegalArgumentException(STR."Unknown type: \{parameterType}");
+                    throw new IllegalArgumentException("Unknown type: " + parameterType);
                 } catch (Exception e) {
                     throw new RuntimeException(e);
                 }
@@ -148,12 +148,12 @@ public @interface ServiceTest {
             Arrays.sort(ports);
             List<String> cluster = new ArrayList<>(annotation.clusterSize());
             for (int port : ports) {
-                cluster.add(STR."http://localhost:\{port}");
+                cluster.add("http://localhost:" + port);
             }
 
             List<ServiceInfo> services = new ArrayList<>(annotation.clusterSize());
             for (int i = 0; i < annotation.clusterSize(); i++) {
-                Path workingDir = Files.createTempDirectory(STR."service\{i}");
+                Path workingDir = Files.createTempDirectory("service" + i);
 
                 ServiceConfig config = new ServiceConfig(ports[i], cluster.get(i), cluster, workingDir);
                 Service service = f.create(config);
@@ -163,7 +163,7 @@ public @interface ServiceTest {
                     FileUtils.delete(workingDir);
                 };
 
-                context.getStore(NAMESPACE).put(STR."\{ID.incrementAndGet()}", res);
+                context.getStore(NAMESPACE).put(String.valueOf(ID.incrementAndGet()), res);
                 services.add(new ServiceInfo(service, config, HTTP_CLIENT));
             }
 

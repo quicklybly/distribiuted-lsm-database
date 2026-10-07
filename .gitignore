@@ -42,3 +42,10 @@ build
 .Trashes
 ehthumbs.db
 Thumbs.db
+/data/
+
+# Local tools (async-profiler, FlameGraph)
+.tools/
+
+# async-profiler recordings (kept locally, not for review)
+*.jfr

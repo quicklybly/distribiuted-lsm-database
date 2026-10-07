@@ -1,0 +1,790 @@
+<?xml version="1.0" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" width="1200" height="390" onload="init(evt)" viewBox="0 0 1200 390" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<!-- Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples. -->
+<!-- NOTES:  -->
+<defs>
+	<linearGradient id="background" y1="0" y2="1" x1="0" x2="0" >
+		<stop stop-color="#eef2ee" offset="5%" />
+		<stop stop-color="#e0ffe0" offset="95%" />
+	</linearGradient>
+</defs>
+<style type="text/css">
+	text { font-family:Verdana; font-size:12px; fill:rgb(0,0,0); }
+	#search, #ignorecase { opacity:0.1; cursor:pointer; }
+	#search:hover, #search.show, #ignorecase:hover, #ignorecase.show { opacity:1; }
+	#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+	#title { text-anchor:middle; font-size:17px}
+	#unzoom { cursor:pointer; }
+	#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+	.hide { display:none; }
+	.parent { opacity:0.5; }
+</style>
+<script type="text/ecmascript">
+<![CDATA[
+	"use strict";
+	var details, searchbtn, unzoombtn, matchedtxt, svg, searching, currentSearchTerm, ignorecase, ignorecaseBtn;
+	function init(evt) {
+		details = document.getElementById("details").firstChild;
+		searchbtn = document.getElementById("search");
+		ignorecaseBtn = document.getElementById("ignorecase");
+		unzoombtn = document.getElementById("unzoom");
+		matchedtxt = document.getElementById("matched");
+		svg = document.getElementsByTagName("svg")[0];
+		searching = 0;
+		currentSearchTerm = null;
+
+		// use GET parameters to restore a flamegraphs state.
+		var params = get_params();
+		if (params.x && params.y)
+			zoom(find_group(document.querySelector('[x="' + params.x + '"][y="' + params.y + '"]')));
+                if (params.s) search(params.s);
+	}
+
+	// event listeners
+	window.addEventListener("click", function(e) {
+		var target = find_group(e.target);
+		if (target) {
+			if (target.nodeName == "a") {
+				if (e.ctrlKey === false) return;
+				e.preventDefault();
+			}
+			if (target.classList.contains("parent")) unzoom(true);
+			zoom(target);
+			if (!document.querySelector('.parent')) {
+				// we have basically done a clearzoom so clear the url
+				var params = get_params();
+				if (params.x) delete params.x;
+				if (params.y) delete params.y;
+				history.replaceState(null, null, parse_params(params));
+				unzoombtn.classList.add("hide");
+				return;
+			}
+
+			// set parameters for zoom state
+			var el = target.querySelector("rect");
+			if (el && el.attributes && el.attributes.y && el.attributes._orig_x) {
+				var params = get_params()
+				params.x = el.attributes._orig_x.value;
+				params.y = el.attributes.y.value;
+				history.replaceState(null, null, parse_params(params));
+			}
+		}
+		else if (e.target.id == "unzoom") clearzoom();
+		else if (e.target.id == "search") search_prompt();
+		else if (e.target.id == "ignorecase") toggle_ignorecase();
+	}, false)
+
+	// mouse-over for info
+	// show
+	window.addEventListener("mouseover", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = "Function: " + g_to_text(target);
+	}, false)
+
+	// clear
+	window.addEventListener("mouseout", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = ' ';
+	}, false)
+
+	// ctrl-F for search
+	// ctrl-I to toggle case-sensitive search
+	window.addEventListener("keydown",function (e) {
+		if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+			e.preventDefault();
+			search_prompt();
+		}
+		else if (e.ctrlKey && e.keyCode === 73) {
+			e.preventDefault();
+			toggle_ignorecase();
+		}
+	}, false)
+
+	// functions
+	function get_params() {
+		var params = {};
+		var paramsarr = window.location.search.substr(1).split('&');
+		for (var i = 0; i < paramsarr.length; ++i) {
+			var tmp = paramsarr[i].split("=");
+			if (!tmp[0] || !tmp[1]) continue;
+			params[tmp[0]]  = decodeURIComponent(tmp[1]);
+		}
+		return params;
+	}
+	function parse_params(params) {
+		var uri = "?";
+		for (var key in params) {
+			uri += key + '=' + encodeURIComponent(params[key]) + '&';
+		}
+		if (uri.slice(-1) == "&")
+			uri = uri.substring(0, uri.length - 1);
+		if (uri == '?')
+			uri = window.location.href.split('?')[0];
+		return uri;
+	}
+	function find_child(node, selector) {
+		var children = node.querySelectorAll(selector);
+		if (children.length) return children[0];
+	}
+	function find_group(node) {
+		var parent = node.parentElement;
+		if (!parent) return;
+		if (parent.id == "frames") return node;
+		return find_group(parent);
+	}
+	function orig_save(e, attr, val) {
+		if (e.attributes["_orig_" + attr] != undefined) return;
+		if (e.attributes[attr] == undefined) return;
+		if (val == undefined) val = e.attributes[attr].value;
+		e.setAttribute("_orig_" + attr, val);
+	}
+	function orig_load(e, attr) {
+		if (e.attributes["_orig_"+attr] == undefined) return;
+		e.attributes[attr].value = e.attributes["_orig_" + attr].value;
+		e.removeAttribute("_orig_"+attr);
+	}
+	function g_to_text(e) {
+		var text = find_child(e, "title").firstChild.nodeValue;
+		return (text)
+	}
+	function g_to_func(e) {
+		var func = g_to_text(e);
+		// if there's any manipulation we want to do to the function
+		// name before it's searched, do it here before returning.
+		return (func);
+	}
+	function update_text(e) {
+		var r = find_child(e, "rect");
+		var t = find_child(e, "text");
+		var w = parseFloat(r.attributes.width.value) -3;
+		var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+		t.attributes.x.value = parseFloat(r.attributes.x.value) + 3;
+
+		// Smaller than this size won't fit anything
+		if (w < 2 * 12 * 0.59) {
+			t.textContent = "";
+			return;
+		}
+
+		t.textContent = txt;
+		var sl = t.getSubStringLength(0, txt.length);
+		// check if only whitespace or if we can fit the entire string into width w
+		if (/^ *$/.test(txt) || sl < w)
+			return;
+
+		// this isn't perfect, but gives a good starting point
+		// and avoids calling getSubStringLength too often
+		var start = Math.floor((w/sl) * txt.length);
+		for (var x = start; x > 0; x = x-2) {
+			if (t.getSubStringLength(0, x + 2) <= w) {
+				t.textContent = txt.substring(0, x) + "..";
+				return;
+			}
+		}
+		t.textContent = "";
+	}
+
+	// zoom
+	function zoom_reset(e) {
+		if (e.attributes != undefined) {
+			orig_load(e, "x");
+			orig_load(e, "width");
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_reset(c[i]);
+		}
+	}
+	function zoom_child(e, x, ratio) {
+		if (e.attributes != undefined) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = (parseFloat(e.attributes.x.value) - x - 10) * ratio + 10;
+				if (e.tagName == "text")
+					e.attributes.x.value = find_child(e.parentNode, "rect[x]").attributes.x.value + 3;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseFloat(e.attributes.width.value) * ratio;
+			}
+		}
+
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_child(c[i], x - 10, ratio);
+		}
+	}
+	function zoom_parent(e) {
+		if (e.attributes) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = 10;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseInt(svg.width.baseVal.value) - (10 * 2);
+			}
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_parent(c[i]);
+		}
+	}
+	function zoom(node) {
+		var attr = find_child(node, "rect").attributes;
+		var width = parseFloat(attr.width.value);
+		var xmin = parseFloat(attr.x.value);
+		var xmax = parseFloat(xmin + width);
+		var ymin = parseFloat(attr.y.value);
+		var ratio = (svg.width.baseVal.value - 2 * 10) / width;
+
+		// XXX: Workaround for JavaScript float issues (fix me)
+		var fudge = 0.0001;
+
+		unzoombtn.classList.remove("hide");
+
+		var el = document.getElementById("frames").children;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var a = find_child(e, "rect").attributes;
+			var ex = parseFloat(a.x.value);
+			var ew = parseFloat(a.width.value);
+			var upstack;
+			// Is it an ancestor
+			if (0 == 0) {
+				upstack = parseFloat(a.y.value) > ymin;
+			} else {
+				upstack = parseFloat(a.y.value) < ymin;
+			}
+			if (upstack) {
+				// Direct ancestor
+				if (ex <= xmin && (ex+ew+fudge) >= xmax) {
+					e.classList.add("parent");
+					zoom_parent(e);
+					update_text(e);
+				}
+				// not in current path
+				else
+					e.classList.add("hide");
+			}
+			// Children maybe
+			else {
+				// no common path
+				if (ex < xmin || ex + fudge >= xmax) {
+					e.classList.add("hide");
+				}
+				else {
+					zoom_child(e, xmin, ratio);
+					update_text(e);
+				}
+			}
+		}
+		search();
+	}
+	function unzoom(dont_update_text) {
+		unzoombtn.classList.add("hide");
+		var el = document.getElementById("frames").children;
+		for(var i = 0; i < el.length; i++) {
+			el[i].classList.remove("parent");
+			el[i].classList.remove("hide");
+			zoom_reset(el[i]);
+			if(!dont_update_text) update_text(el[i]);
+		}
+		search();
+	}
+	function clearzoom() {
+		unzoom();
+
+		// remove zoom state
+		var params = get_params();
+		if (params.x) delete params.x;
+		if (params.y) delete params.y;
+		history.replaceState(null, null, parse_params(params));
+	}
+
+	// search
+	function toggle_ignorecase() {
+		ignorecase = !ignorecase;
+		if (ignorecase) {
+			ignorecaseBtn.classList.add("show");
+		} else {
+			ignorecaseBtn.classList.remove("show");
+		}
+		reset_search();
+		search();
+	}
+	function reset_search() {
+		var el = document.querySelectorAll("#frames rect");
+		for (var i = 0; i < el.length; i++) {
+			orig_load(el[i], "fill")
+		}
+		var params = get_params();
+		delete params.s;
+		history.replaceState(null, null, parse_params(params));
+	}
+	function search_prompt() {
+		if (!searching) {
+			var term = prompt("Enter a search term (regexp " +
+			    "allowed, eg: ^ext4_)"
+			    + (ignorecase ? ", ignoring case" : "")
+			    + "\nPress Ctrl-i to toggle case sensitivity", "");
+			if (term != null) search(term);
+		} else {
+			reset_search();
+			searching = 0;
+			currentSearchTerm = null;
+			searchbtn.classList.remove("show");
+			searchbtn.firstChild.nodeValue = "Search"
+			matchedtxt.classList.add("hide");
+			matchedtxt.firstChild.nodeValue = ""
+		}
+	}
+	function search(term) {
+		if (term) currentSearchTerm = term;
+		if (currentSearchTerm === null) return;
+
+		var re = new RegExp(currentSearchTerm, ignorecase ? 'i' : '');
+		var el = document.getElementById("frames").children;
+		var matches = new Object();
+		var maxwidth = 0;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var func = g_to_func(e);
+			var rect = find_child(e, "rect");
+			if (func == null || rect == null)
+				continue;
+
+			// Save max width. Only works as we have a root frame
+			var w = parseFloat(rect.attributes.width.value);
+			if (w > maxwidth)
+				maxwidth = w;
+
+			if (func.match(re)) {
+				// highlight
+				var x = parseFloat(rect.attributes.x.value);
+				orig_save(rect, "fill");
+				rect.attributes.fill.value = "rgb(230,0,230)";
+
+				// remember matches
+				if (matches[x] == undefined) {
+					matches[x] = w;
+				} else {
+					if (w > matches[x]) {
+						// overwrite with parent
+						matches[x] = w;
+					}
+				}
+				searching = 1;
+			}
+		}
+		if (!searching)
+			return;
+		var params = get_params();
+		params.s = currentSearchTerm;
+		history.replaceState(null, null, parse_params(params));
+
+		searchbtn.classList.add("show");
+		searchbtn.firstChild.nodeValue = "Reset Search";
+
+		// calculate percent matched, excluding vertical overlap
+		var count = 0;
+		var lastx = -1;
+		var lastw = 0;
+		var keys = Array();
+		for (k in matches) {
+			if (matches.hasOwnProperty(k))
+				keys.push(k);
+		}
+		// sort the matched frames by their x location
+		// ascending, then width descending
+		keys.sort(function(a, b){
+			return a - b;
+		});
+		// Step through frames saving only the biggest bottom-up frames
+		// thanks to the sort order. This relies on the tree property
+		// where children are always smaller than their parents.
+		var fudge = 0.0001;	// JavaScript floating point
+		for (var k in keys) {
+			var x = parseFloat(keys[k]);
+			var w = matches[keys[k]];
+			if (x >= lastx + lastw - fudge) {
+				count += w;
+				lastx = x;
+				lastw = w;
+			}
+		}
+		// display matched percent
+		matchedtxt.classList.remove("hide");
+		var pct = 100 * count / maxwidth;
+		if (pct != 100) pct = pct.toFixed(1)
+		matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+	}
+]]>
+</script>
+<rect x="0.0" y="0" width="1200.0" height="390.0" fill="url(#background)"  />
+<text id="title" x="600.00" y="24" >9000 alloc</text>
+<text id="details" x="10.00" y="373" > </text>
+<text id="unzoom" x="10.00" y="24" class="hide">Reset Zoom</text>
+<text id="search" x="1090.00" y="24" >Search</text>
+<text id="ignorecase" x="1174.00" y="24" >ic</text>
+<text id="matched" x="1090.00" y="373" > </text>
+<g id="frames">
+<g >
+<title>one/nio/http/HttpSession.processRead (945 bytes, 91.48%)</title><rect x="110.5" y="293" width="1079.5" height="15.0" fill="rgb(0,196,26)" rx="2" ry="2" />
+<text  x="113.52" y="303.5" >one/nio/http/HttpSession.processRead</text>
+</g>
+<g >
+<title>byte[] (38 bytes, 3.68%)</title><rect x="649.7" y="165" width="43.4" height="15.0" fill="rgb(0,212,95)" rx="2" ry="2" />
+<text  x="652.69" y="175.5" >byte[]</text>
+</g>
+<g >
+<title>java/util/HashMap.newNode (33 bytes, 3.19%)</title><rect x="72.8" y="165" width="37.7" height="15.0" fill="rgb(0,220,128)" rx="2" ry="2" />
+<text  x="75.83" y="175.5" >jav..</text>
+</g>
+<g >
+<title>byte[] (39 bytes, 3.78%)</title><rect x="841.6" y="165" width="44.5" height="15.0" fill="rgb(0,212,95)" rx="2" ry="2" />
+<text  x="844.60" y="175.5" >byte[]</text>
+</g>
+<g >
+<title>java/lang/String.substring (49 bytes, 4.74%)</title><rect x="382.4" y="165" width="56.0" height="15.0" fill="rgb(0,215,108)" rx="2" ry="2" />
+<text  x="385.39" y="175.5" >java/..</text>
+</g>
+<g >
+<title>ru/vk/itmo/test/reference/dao/SSTable.get (34 bytes, 3.29%)</title><rect x="761.6" y="149" width="38.9" height="15.0" fill="rgb(0,230,171)" rx="2" ry="2" />
+<text  x="764.64" y="159.5" >ru/..</text>
+</g>
+<g >
+<title>java.util.HashMap$Node (33 bytes, 3.19%)</title><rect x="72.8" y="149" width="37.7" height="15.0" fill="rgb(0,236,194)" rx="2" ry="2" />
+<text  x="75.83" y="159.5" >jav..</text>
+</g>
+<g >
+<title>java/lang/String.encodeUTF8 (15 bytes, 1.45%)</title><rect x="800.5" y="149" width="17.1" height="15.0" fill="rgb(0,206,70)" rx="2" ry="2" />
+<text  x="803.47" y="159.5" ></text>
+</g>
+<g >
+<title>java/util/HashMap.putVal (33 bytes, 3.19%)</title><rect x="72.8" y="181" width="37.7" height="15.0" fill="rgb(0,213,97)" rx="2" ry="2" />
+<text  x="75.83" y="191.5" >jav..</text>
+</g>
+<g >
+<title>java/util/Arrays.copyOfRange (16 bytes, 1.55%)</title><rect x="420.1" y="133" width="18.3" height="15.0" fill="rgb(0,216,109)" rx="2" ry="2" />
+<text  x="423.09" y="143.5" ></text>
+</g>
+<g >
+<title>java/lang/String.substring (49 bytes, 4.74%)</title><rect x="382.4" y="181" width="56.0" height="15.0" fill="rgb(0,215,108)" rx="2" ry="2" />
+<text  x="385.39" y="191.5" >java/..</text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.handleParsedRequest (679 bytes, 65.73%)</title><rect x="110.5" y="261" width="775.6" height="15.0" fill="rgb(0,216,113)" rx="2" ry="2" />
+<text  x="113.52" y="271.5" >one/nio/http/HttpSession.handleParsedRequest</text>
+</g>
+<g >
+<title>ru/vk/itmo/test/solution/HttpServerImpl.toMs (15 bytes, 1.45%)</title><rect x="800.5" y="197" width="17.1" height="15.0" fill="rgb(0,221,134)" rx="2" ry="2" />
+<text  x="803.47" y="207.5" ></text>
+</g>
+<g >
+<title>byte[] (238 bytes, 23.04%)</title><rect x="110.5" y="149" width="271.9" height="15.0" fill="rgb(0,212,95)" rx="2" ry="2" />
+<text  x="113.52" y="159.5" >byte[]</text>
+</g>
+<g >
+<title>jdk/internal/foreign/MappedMemorySegmentImpl.dup (34 bytes, 3.29%)</title><rect x="761.6" y="53" width="38.9" height="15.0" fill="rgb(0,199,38)" rx="2" ry="2" />
+<text  x="764.64" y="63.5" >jdk..</text>
+</g>
+<g >
+<title>java/util/Arrays.copyOfRange (39 bytes, 3.78%)</title><rect x="841.6" y="181" width="44.5" height="15.0" fill="rgb(0,216,109)" rx="2" ry="2" />
+<text  x="844.60" y="191.5" >java..</text>
+</g>
+<g >
+<title>byte[] (39 bytes, 3.78%)</title><rect x="1110.0" y="213" width="44.6" height="15.0" fill="rgb(0,212,95)" rx="2" ry="2" />
+<text  x="1113.04" y="223.5" >byte[]</text>
+</g>
+<g >
+<title>ru/vk/itmo/test/reference/dao/ReferenceDao.get (34 bytes, 3.29%)</title><rect x="761.6" y="197" width="38.9" height="15.0" fill="rgb(0,237,200)" rx="2" ry="2" />
+<text  x="764.64" y="207.5" >ru/..</text>
+</g>
+<g >
+<title>one/nio/http/Response.toBytes (238 bytes, 23.04%)</title><rect x="110.5" y="181" width="271.9" height="15.0" fill="rgb(0,232,180)" rx="2" ry="2" />
+<text  x="113.52" y="191.5" >one/nio/http/Response.toBytes</text>
+</g>
+<g >
+<title>byte[] (15 bytes, 1.45%)</title><rect x="800.5" y="133" width="17.1" height="15.0" fill="rgb(0,212,95)" rx="2" ry="2" />
+<text  x="803.47" y="143.5" ></text>
+</g>
+<g >
+<title>all (1,033 bytes, 100%)</title><rect x="10.0" y="341" width="1180.0" height="15.0" fill="rgb(0,198,35)" rx="2" ry="2" />
+<text  x="13.00" y="351.5" ></text>
+</g>
+<g >
+<title>java/lang/String.getBytes (15 bytes, 1.45%)</title><rect x="800.5" y="181" width="17.1" height="15.0" fill="rgb(0,210,86)" rx="2" ry="2" />
+<text  x="803.47" y="191.5" ></text>
+</g>
+<g >
+<title>one/nio/net/JavaSelector.select (88 bytes, 8.52%)</title><rect x="10.0" y="309" width="100.5" height="15.0" fill="rgb(0,196,25)" rx="2" ry="2" />
+<text  x="13.00" y="319.5" >one/nio/net/..</text>
+</g>
+<g >
+<title>java/util/HashSet.add (33 bytes, 3.19%)</title><rect x="72.8" y="213" width="37.7" height="15.0" fill="rgb(0,212,95)" rx="2" ry="2" />
+<text  x="75.83" y="223.5" >jav..</text>
+</g>
+<g >
+<title>one.nio.net.JavaSelector$1 (26 bytes, 2.52%)</title><rect x="10.0" y="277" width="29.7" height="15.0" fill="rgb(0,204,60)" rx="2" ry="2" />
+<text  x="13.00" y="287.5" >on..</text>
+</g>
+<g >
+<title>java.lang.String (21 bytes, 2.03%)</title><rect x="817.6" y="181" width="24.0" height="15.0" fill="rgb(0,196,29)" rx="2" ry="2" />
+<text  x="820.61" y="191.5" >j..</text>
+</g>
+<g >
+<title>sun/nio/ch/SelectorImpl.select (33 bytes, 3.19%)</title><rect x="72.8" y="293" width="37.7" height="15.0" fill="rgb(0,214,103)" rx="2" ry="2" />
+<text  x="75.83" y="303.5" >sun..</text>
+</g>
+<g >
+<title>ru/vk/itmo/test/reference/dao/ReferenceDao.get (34 bytes, 3.29%)</title><rect x="761.6" y="181" width="38.9" height="15.0" fill="rgb(0,237,200)" rx="2" ry="2" />
+<text  x="764.64" y="191.5" >ru/..</text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl.lambda$toArray$0 (159 bytes, 15.39%)</title><rect x="438.4" y="149" width="181.6" height="15.0" fill="rgb(0,220,127)" rx="2" ry="2" />
+<text  x="441.36" y="159.5" >jdk/internal/foreign/Ab..</text>
+</g>
+<g >
+<title>java.lang.String (23 bytes, 2.23%)</title><rect x="735.4" y="165" width="26.2" height="15.0" fill="rgb(0,196,29)" rx="2" ry="2" />
+<text  x="738.36" y="175.5" >j..</text>
+</g>
+<g >
+<title>java.lang.String[] (86 bytes, 8.33%)</title><rect x="925.0" y="229" width="98.2" height="15.0" fill="rgb(0,208,77)" rx="2" ry="2" />
+<text  x="927.99" y="239.5" >java.lang.S..</text>
+</g>
+<g >
+<title>one/nio/http/Request.getParameter (49 bytes, 4.74%)</title><rect x="382.4" y="197" width="56.0" height="15.0" fill="rgb(0,192,10)" rx="2" ry="2" />
+<text  x="385.39" y="207.5" >one/n..</text>
+</g>
+<g >
+<title>one/nio/util/Utf8.read (70 bytes, 6.78%)</title><rect x="1110.0" y="245" width="80.0" height="15.0" fill="rgb(0,205,66)" rx="2" ry="2" />
+<text  x="1113.04" y="255.5" >one/nio/u..</text>
+</g>
+<g >
+<title>jdk/internal/foreign/MappedMemorySegmentImpl.asSlice (34 bytes, 3.29%)</title><rect x="761.6" y="117" width="38.9" height="15.0" fill="rgb(0,200,46)" rx="2" ry="2" />
+<text  x="764.64" y="127.5" >jdk..</text>
+</g>
+<g >
+<title>java/lang/invoke/LambdaForm$DMH.0x00003f80010cb000.newInvokeSpecial (31 bytes, 3.00%)</title><rect x="1154.6" y="197" width="35.4" height="15.0" fill="rgb(0,206,67)" rx="2" ry="2" />
+<text  x="1157.59" y="207.5" >jav..</text>
+</g>
+<g >
+<title>ru/vk/itmo/test/reference/dao/TableSet.get (34 bytes, 3.29%)</title><rect x="761.6" y="165" width="38.9" height="15.0" fill="rgb(0,215,105)" rx="2" ry="2" />
+<text  x="764.64" y="175.5" >ru/..</text>
+</g>
+<g >
+<title>one/nio/http/HttpServer.handleRequest (679 bytes, 65.73%)</title><rect x="110.5" y="245" width="775.6" height="15.0" fill="rgb(0,192,9)" rx="2" ry="2" />
+<text  x="113.52" y="255.5" >one/nio/http/HttpServer.handleRequest</text>
+</g>
+<g >
+<title>java/lang/invoke/LambdaForm$DMH.0x00003f80010cb000.newInvokeSpecial (28 bytes, 2.71%)</title><rect x="1078.1" y="181" width="31.9" height="15.0" fill="rgb(0,206,67)" rx="2" ry="2" />
+<text  x="1081.05" y="191.5" >ja..</text>
+</g>
+<g >
+<title>sun/nio/ch/SelectorImpl.processReadyEvents (33 bytes, 3.19%)</title><rect x="72.8" y="229" width="37.7" height="15.0" fill="rgb(0,194,19)" rx="2" ry="2" />
+<text  x="75.83" y="239.5" >sun..</text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl.asSlice (34 bytes, 3.29%)</title><rect x="761.6" y="101" width="38.9" height="15.0" fill="rgb(0,223,139)" rx="2" ry="2" />
+<text  x="764.64" y="111.5" >jdk..</text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.sendResponse (238 bytes, 23.04%)</title><rect x="110.5" y="213" width="271.9" height="15.0" fill="rgb(0,232,178)" rx="2" ry="2" />
+<text  x="113.52" y="223.5" >one/nio/http/HttpSession.sendResponse</text>
+</g>
+<g >
+<title>java/lang/invoke/DirectMethodHandle.allocateInstance (28 bytes, 2.71%)</title><rect x="1078.1" y="165" width="31.9" height="15.0" fill="rgb(0,202,54)" rx="2" ry="2" />
+<text  x="1081.05" y="175.5" >ja..</text>
+</g>
+<g >
+<title>jdk.internal.foreign.MappedMemorySegmentImpl (34 bytes, 3.29%)</title><rect x="761.6" y="37" width="38.9" height="15.0" fill="rgb(0,197,31)" rx="2" ry="2" />
+<text  x="764.64" y="47.5" >jdk..</text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.parseRequest (196 bytes, 18.97%)</title><rect x="886.1" y="261" width="223.9" height="15.0" fill="rgb(0,211,89)" rx="2" ry="2" />
+<text  x="889.15" y="271.5" >one/nio/http/HttpSession.pars..</text>
+</g>
+<g >
+<title>one/nio/util/ByteArrayBuilder.&lt;init&gt; (238 bytes, 23.04%)</title><rect x="110.5" y="165" width="271.9" height="15.0" fill="rgb(0,227,159)" rx="2" ry="2" />
+<text  x="113.52" y="175.5" >one/nio/util/ByteArrayBuilder.&lt;init&gt;</text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl$$Lambda.0x00003f80010a7f68.apply (159 bytes, 15.39%)</title><rect x="438.4" y="165" width="181.6" height="15.0" fill="rgb(0,230,170)" rx="2" ry="2" />
+<text  x="441.36" y="175.5" >jdk/internal/foreign/Ab..</text>
+</g>
+<g >
+<title>jdk/internal/foreign/MappedMemorySegmentImpl.asSlice (34 bytes, 3.29%)</title><rect x="761.6" y="133" width="38.9" height="15.0" fill="rgb(0,200,46)" rx="2" ry="2" />
+<text  x="764.64" y="143.5" >jdk..</text>
+</g>
+<g >
+<title>one/nio/server/SelectorThread.run (1,033 bytes, 100.00%)</title><rect x="10.0" y="325" width="1180.0" height="15.0" fill="rgb(0,224,145)" rx="2" ry="2" />
+<text  x="13.00" y="335.5" >one/nio/server/SelectorThread.run</text>
+</g>
+<g >
+<title>java/lang/String.substring (60 bytes, 5.81%)</title><rect x="817.6" y="213" width="68.5" height="15.0" fill="rgb(0,215,108)" rx="2" ry="2" />
+<text  x="820.61" y="223.5" >java/la..</text>
+</g>
+<g >
+<title>java.lang.String (33 bytes, 3.19%)</title><rect x="382.4" y="133" width="37.7" height="15.0" fill="rgb(0,196,29)" rx="2" ry="2" />
+<text  x="385.39" y="143.5" >jav..</text>
+</g>
+<g >
+<title>java/lang/invoke/DirectMethodHandle.allocateInstance (31 bytes, 3.00%)</title><rect x="1154.6" y="181" width="35.4" height="15.0" fill="rgb(0,202,54)" rx="2" ry="2" />
+<text  x="1157.59" y="191.5" >jav..</text>
+</g>
+<g >
+<title>one/nio/net/Session.process (945 bytes, 91.48%)</title><rect x="110.5" y="309" width="1079.5" height="15.0" fill="rgb(0,220,126)" rx="2" ry="2" />
+<text  x="113.52" y="319.5" >one/nio/net/Session.process</text>
+</g>
+<g >
+<title>one/nio/http/Request.getRequiredParameter (49 bytes, 4.74%)</title><rect x="382.4" y="213" width="56.0" height="15.0" fill="rgb(0,211,89)" rx="2" ry="2" />
+<text  x="385.39" y="223.5" >one/n..</text>
+</g>
+<g >
+<title>java/lang/invoke/LambdaForm$MH.0x00003f80010c1400.invokeExact_MT (28 bytes, 2.71%)</title><rect x="1078.1" y="197" width="31.9" height="15.0" fill="rgb(0,225,148)" rx="2" ry="2" />
+<text  x="1081.05" y="207.5" >ja..</text>
+</g>
+<g >
+<title>sun/nio/ch/EPollSelectorImpl.processEvents (33 bytes, 3.19%)</title><rect x="72.8" y="245" width="37.7" height="15.0" fill="rgb(0,206,67)" rx="2" ry="2" />
+<text  x="75.83" y="255.5" >sun..</text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl.asSliceNoCheck (34 bytes, 3.29%)</title><rect x="761.6" y="85" width="38.9" height="15.0" fill="rgb(0,214,103)" rx="2" ry="2" />
+<text  x="764.64" y="95.5" >jdk..</text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.writeResponse (238 bytes, 23.04%)</title><rect x="110.5" y="197" width="271.9" height="15.0" fill="rgb(0,199,38)" rx="2" ry="2" />
+<text  x="113.52" y="207.5" >one/nio/http/HttpSession.writeResponse</text>
+</g>
+<g >
+<title>one/nio/http/Response.ok (124 bytes, 12.00%)</title><rect x="620.0" y="197" width="141.6" height="15.0" fill="rgb(0,193,15)" rx="2" ry="2" />
+<text  x="622.99" y="207.5" >one/nio/http/Respo..</text>
+</g>
+<g >
+<title>byte[] (16 bytes, 1.55%)</title><rect x="420.1" y="117" width="18.3" height="15.0" fill="rgb(0,212,95)" rx="2" ry="2" />
+<text  x="423.09" y="127.5" ></text>
+</g>
+<g >
+<title>one/nio/util/Utf8.read (76 bytes, 7.36%)</title><rect x="1023.2" y="245" width="86.8" height="15.0" fill="rgb(0,205,66)" rx="2" ry="2" />
+<text  x="1026.22" y="255.5" >one/nio/ut..</text>
+</g>
+<g >
+<title>one.nio.http.Response (26 bytes, 2.52%)</title><rect x="620.0" y="181" width="29.7" height="15.0" fill="rgb(0,224,146)" rx="2" ry="2" />
+<text  x="622.99" y="191.5" >on..</text>
+</g>
+<g >
+<title>java.lang.String[] (37 bytes, 3.58%)</title><rect x="693.1" y="165" width="42.3" height="15.0" fill="rgb(0,208,77)" rx="2" ry="2" />
+<text  x="696.10" y="175.5" >jav..</text>
+</g>
+<g >
+<title>java/util/HashMap.put (33 bytes, 3.19%)</title><rect x="72.8" y="197" width="37.7" height="15.0" fill="rgb(0,193,13)" rx="2" ry="2" />
+<text  x="75.83" y="207.5" >jav..</text>
+</g>
+<g >
+<title>byte[] (48 bytes, 4.65%)</title><rect x="1023.2" y="197" width="54.9" height="15.0" fill="rgb(0,212,95)" rx="2" ry="2" />
+<text  x="1026.22" y="207.5" >byte[]</text>
+</g>
+<g >
+<title>jdk/internal/foreign/MappedMemorySegmentImpl.dup (34 bytes, 3.29%)</title><rect x="761.6" y="69" width="38.9" height="15.0" fill="rgb(0,199,38)" rx="2" ry="2" />
+<text  x="764.64" y="79.5" >jdk..</text>
+</g>
+<g >
+<title>java/lang/invoke/LambdaForm$MH.0x00003f80010c1400.invokeExact_MT (31 bytes, 3.00%)</title><rect x="1154.6" y="213" width="35.4" height="15.0" fill="rgb(0,225,148)" rx="2" ry="2" />
+<text  x="1157.59" y="223.5" >jav..</text>
+</g>
+<g >
+<title>one.nio.http.Request (34 bytes, 3.29%)</title><rect x="886.1" y="245" width="38.9" height="15.0" fill="rgb(0,233,184)" rx="2" ry="2" />
+<text  x="889.15" y="255.5" >one..</text>
+</g>
+<g >
+<title>one/nio/http/Request.getPath (60 bytes, 5.81%)</title><rect x="817.6" y="229" width="68.5" height="15.0" fill="rgb(0,229,164)" rx="2" ry="2" />
+<text  x="820.61" y="239.5" >one/nio..</text>
+</g>
+<g >
+<title>one/nio/net/JavaSelector.iteratorFor (55 bytes, 5.32%)</title><rect x="10.0" y="293" width="62.8" height="15.0" fill="rgb(0,228,163)" rx="2" ry="2" />
+<text  x="13.00" y="303.5" >one/ni..</text>
+</g>
+<g >
+<title>RequestHandler0_get.handleRequest (619 bytes, 59.92%)</title><rect x="110.5" y="229" width="707.1" height="15.0" fill="rgb(0,208,76)" rx="2" ry="2" />
+<text  x="113.52" y="239.5" >RequestHandler0_get.handleRequest</text>
+</g>
+<g >
+<title>java.lang.String (31 bytes, 3.00%)</title><rect x="1154.6" y="165" width="35.4" height="15.0" fill="rgb(0,196,29)" rx="2" ry="2" />
+<text  x="1157.59" y="175.5" >jav..</text>
+</g>
+<g >
+<title>one/nio/util/Utf8.read (70 bytes, 6.78%)</title><rect x="1110.0" y="261" width="80.0" height="15.0" fill="rgb(0,205,66)" rx="2" ry="2" />
+<text  x="1113.04" y="271.5" >one/nio/u..</text>
+</g>
+<g >
+<title>byte[] (159 bytes, 15.39%)</title><rect x="438.4" y="133" width="181.6" height="15.0" fill="rgb(0,212,95)" rx="2" ry="2" />
+<text  x="441.36" y="143.5" >byte[]</text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl.toArray (159 bytes, 15.39%)</title><rect x="438.4" y="181" width="181.6" height="15.0" fill="rgb(0,229,166)" rx="2" ry="2" />
+<text  x="441.36" y="191.5" >jdk/internal/foreign/Ab..</text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.processHttpBuffer (945 bytes, 91.48%)</title><rect x="110.5" y="277" width="1079.5" height="15.0" fill="rgb(0,224,146)" rx="2" ry="2" />
+<text  x="113.52" y="287.5" >one/nio/http/HttpSession.processHttpBuffer</text>
+</g>
+<g >
+<title>sun/nio/ch/SelectorImpl.lockAndDoSelect (33 bytes, 3.19%)</title><rect x="72.8" y="277" width="37.7" height="15.0" fill="rgb(0,193,13)" rx="2" ry="2" />
+<text  x="75.83" y="287.5" >sun..</text>
+</g>
+<g >
+<title>java.lang.String (28 bytes, 2.71%)</title><rect x="1078.1" y="149" width="31.9" height="15.0" fill="rgb(0,196,29)" rx="2" ry="2" />
+<text  x="1081.05" y="159.5" >ja..</text>
+</g>
+<g >
+<title>java/lang/StringLatin1.newString (60 bytes, 5.81%)</title><rect x="817.6" y="197" width="68.5" height="15.0" fill="rgb(0,200,42)" rx="2" ry="2" />
+<text  x="820.61" y="207.5" >java/la..</text>
+</g>
+<g >
+<title>sun/nio/ch/EPollSelectorImpl.doSelect (33 bytes, 3.19%)</title><rect x="72.8" y="261" width="37.7" height="15.0" fill="rgb(0,233,182)" rx="2" ry="2" />
+<text  x="75.83" y="271.5" >sun..</text>
+</g>
+<g >
+<title>one.nio.net.Session[] (29 bytes, 2.81%)</title><rect x="39.7" y="277" width="33.1" height="15.0" fill="rgb(0,209,80)" rx="2" ry="2" />
+<text  x="42.70" y="287.5" >on..</text>
+</g>
+<g >
+<title>java/lang/StringLatin1.newString (49 bytes, 4.74%)</title><rect x="382.4" y="149" width="56.0" height="15.0" fill="rgb(0,200,42)" rx="2" ry="2" />
+<text  x="385.39" y="159.5" >java/..</text>
+</g>
+<g >
+<title>one/nio/util/Utf8.read (76 bytes, 7.36%)</title><rect x="1023.2" y="229" width="86.8" height="15.0" fill="rgb(0,205,66)" rx="2" ry="2" />
+<text  x="1026.22" y="239.5" >one/nio/ut..</text>
+</g>
+<g >
+<title>java/lang/String.encode (15 bytes, 1.45%)</title><rect x="800.5" y="165" width="17.1" height="15.0" fill="rgb(0,212,94)" rx="2" ry="2" />
+<text  x="803.47" y="175.5" ></text>
+</g>
+<g >
+<title>one/nio/util/Utf8.toAsciiString (70 bytes, 6.78%)</title><rect x="1110.0" y="229" width="80.0" height="15.0" fill="rgb(0,215,108)" rx="2" ry="2" />
+<text  x="1113.04" y="239.5" >one/nio/u..</text>
+</g>
+<g >
+<title>one/nio/http/Response.&lt;init&gt; (98 bytes, 9.49%)</title><rect x="649.7" y="181" width="111.9" height="15.0" fill="rgb(0,197,30)" rx="2" ry="2" />
+<text  x="652.69" y="191.5" >one/nio/http/..</text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl.toArray (159 bytes, 15.39%)</title><rect x="438.4" y="197" width="181.6" height="15.0" fill="rgb(0,229,166)" rx="2" ry="2" />
+<text  x="441.36" y="207.5" >jdk/internal/foreign/Ab..</text>
+</g>
+<g >
+<title>ru/vk/itmo/test/solution/HttpServerImpl.get (332 bytes, 32.14%)</title><rect x="438.4" y="213" width="379.2" height="15.0" fill="rgb(0,211,90)" rx="2" ry="2" />
+<text  x="441.36" y="223.5" >ru/vk/itmo/test/solution/HttpServerImpl.get</text>
+</g>
+<g >
+<title>one/nio/util/Utf8.toAsciiString (76 bytes, 7.36%)</title><rect x="1023.2" y="213" width="86.8" height="15.0" fill="rgb(0,215,108)" rx="2" ry="2" />
+<text  x="1026.22" y="223.5" >one/nio/ut..</text>
+</g>
+<g >
+<title>one/nio/http/Request.&lt;init&gt; (86 bytes, 8.33%)</title><rect x="925.0" y="245" width="98.2" height="15.0" fill="rgb(0,206,68)" rx="2" ry="2" />
+<text  x="927.99" y="255.5" >one/nio/htt..</text>
+</g>
+</g>
+</svg>

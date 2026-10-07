@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# Usage: ./ramp.sh <put|get> <start_rps> <step_rps> <end_rps> <duration> [url]
+#   e.g. ./ramp.sh put 5000 5000 100000 30s
+# Env: KEYSPACE (default 1000000), TOLERANCE (default 0.95 — min actual/target rps ratio),
+#      OUT_NAME (results folder name, default <type>-<timestamp>)
+#      ERR_TOLERANCE (default 0.00001 = 0.001% — max (5xx + socket errors) / requests ratio)
+#      CONNECTIONS / THREADS (wrk2 -c / -t, default 1 / 1; README measurements use one connection)
+#      PROFILE=1 — record async-profiler cpu/alloc/wall per step and cgroup counters (see profile.sh)
+set -euo pipefail
+
+TYPE=${1:?type put|get}
+START=${2:?start rps}
+STEP=${3:?step rps}
+END=${4:?end rps}
+DURATION=${5:?duration, e.g. 30s}
+URL=${6:-http://localhost:8080}
+TOLERANCE=${TOLERANCE:-0.95}
+ERR_TOLERANCE=${ERR_TOLERANCE:-0.00001} # 0.001%
+CONNECTIONS=${CONNECTIONS:-1}
+THREADS=${THREADS:-1}
+
+DIR=$(cd "$(dirname "$0")" && pwd)
+SCRIPT="$DIR/$TYPE.lua"
+[[ -f "$SCRIPT" ]] || { echo "unknown type: $TYPE" >&2; exit 1; }
+
+OUT="$DIR/../results/${OUT_NAME:-$TYPE-$(date +%Y%m%d-%H%M%S)}"
+mkdir -p "$OUT"
+SUMMARY="$OUT/summary.tsv"
+PROFILE=${PROFILE:-0}
+if [[ $PROFILE == 1 ]]; then
+    source "$DIR/profile.sh"
+    prof_install
+fi
+
+printf "target_rps\tactual_rps\tp50\tp90\tp99\tp99.9\tmax\tnon2xx\t5xx\tsock_err\n" > "$SUMMARY"
+
+for (( rate = START; rate <= END; rate += STEP )); do
+    echo ">>> $TYPE @ $rate rps for $DURATION"
+    file="$OUT/$rate.txt"
+    if [[ $PROFILE == 1 ]]; then
+        cgroup_snapshot "$OUT/$rate.cgroup-before.txt"
+        prof_start
+    fi
+    wrk2 -t"$THREADS" -c"$CONNECTIONS" -d"$DURATION" -R"$rate" -L -s "$SCRIPT" "$URL" | tee "$file"
+    if [[ $PROFILE == 1 ]]; then
+        prof_stop "$OUT/$rate.jfr"
+        cgroup_snapshot "$OUT/$rate.cgroup-after.txt"
+    fi
+
+    actual=$(awk '/^Requests\/sec:/ {print $2}' "$file")
+    pct() { awk -v p="$1" '$1 == p {print $2; exit}' "$file"; }
+    max=$(awk '/Latency/ && !/Distribution/ {print $4; exit}' "$file")
+    non2xx=$(awk '/Non-2xx or 3xx responses:/ {print $5}' "$file")
+    requests=$(awk '/requests in/ {print $1; exit}' "$file")
+    e5xx=$(awk '/^5xx responses:/ {print $3}' "$file")
+    # "Socket errors: connect 0, read 0, write 0, timeout 21" -> sum of counters
+    sock_err=$(awk '/Socket errors:/ {gsub(",", ""); print $4 + $6 + $8 + $10}' "$file")
+    e5xx=${e5xx:-0}; sock_err=${sock_err:-0}
+    printf "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n" "$rate" "$actual" \
+        "$(pct 50.000%)" "$(pct 90.000%)" "$(pct 99.000%)" "$(pct 99.900%)" "$max" "${non2xx:-0}" \
+        "$e5xx" "$sock_err" >> "$SUMMARY"
+
+    if awk -v e=$((e5xx + sock_err)) -v n="$requests" -v tol="$ERR_TOLERANCE" 'BEGIN { exit !(e > n * tol) }'; then
+        echo "!!! breakdown: $e5xx 5xx + $sock_err socket errors of $requests requests > ${ERR_TOLERANCE}, stopping"
+        break
+    fi
+
+    if awk -v a="$actual" -v t="$rate" -v tol="$TOLERANCE" 'BEGIN { exit !(a < t * tol) }'; then
+        echo "!!! breakdown: actual $actual rps < ${TOLERANCE} * $rate target, stopping"
+        break
+    fi
+done
+
+# Convert after the ramp: host CPU spent on conversion must not overlap with wrk2
+if [[ $PROFILE == 1 ]]; then
+    echo "converting profiles..."
+    prof_convert "$OUT"
+fi
+
+echo
+column -t "$SUMMARY"
+echo "results: $OUT"

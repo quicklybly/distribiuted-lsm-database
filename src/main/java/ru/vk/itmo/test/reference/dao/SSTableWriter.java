@@ -29,6 +29,7 @@ import java.util.Iterator;
  */
 final class SSTableWriter {
     private static final int BUFFER_SIZE = 64 * 1024;
+    private static final long SYNC_BYTES = 8L << 20;
 
     // Reusable buffers to eliminate allocations.
     // But excessive memory copying is still there :(
@@ -53,17 +54,12 @@ final class SSTableWriter {
         // Will write through FileChannel despite extra memory copying and
         // no buffering (which may be implemented later).
         // Looking forward to MemorySegment facilities in FileChannel!
-        try (OutputStream index =
-                     new BufferedOutputStream(
-                             new FileOutputStream(
-                                     tempIndexName.toFile()),
-                             BUFFER_SIZE);
-             OutputStream data =
-                     new BufferedOutputStream(
-                             new FileOutputStream(
-                                     tempDataName.toFile()),
-                             BUFFER_SIZE)) {
+        try (FileOutputStream indexFile = new FileOutputStream(tempIndexName.toFile());
+             FileOutputStream dataFile = new FileOutputStream(tempDataName.toFile());
+             OutputStream index = new BufferedOutputStream(indexFile, BUFFER_SIZE);
+             OutputStream data = new BufferedOutputStream(dataFile, BUFFER_SIZE)) {
             long entryOffset = 0L;
+            long syncedOffset = 0L;
 
             // Iterate and serialize
             while (entries.hasNext()) {
@@ -73,6 +69,14 @@ final class SSTableWriter {
                 // Then write the entry
                 final Entry<MemorySegment> entry = entries.next();
                 entryOffset += writeEntry(entry, data);
+
+                if (entryOffset - syncedOffset >= SYNC_BYTES) {
+                    data.flush();
+                    dataFile.getFD().sync();
+                    index.flush();
+                    indexFile.getFD().sync();
+                    syncedOffset = entryOffset;
+                }
             }
         }
 

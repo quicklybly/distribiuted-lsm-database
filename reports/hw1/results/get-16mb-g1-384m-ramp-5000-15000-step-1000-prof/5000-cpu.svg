@@ -1,0 +1,1718 @@
+<?xml version="1.0" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" width="1200" height="790" onload="init(evt)" viewBox="0 0 1200 790" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<!-- Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples. -->
+<!-- NOTES:  -->
+<defs>
+	<linearGradient id="background" y1="0" y2="1" x1="0" x2="0" >
+		<stop stop-color="#eeeeee" offset="5%" />
+		<stop stop-color="#eeeeb0" offset="95%" />
+	</linearGradient>
+</defs>
+<style type="text/css">
+	text { font-family:Verdana; font-size:12px; fill:rgb(0,0,0); }
+	#search, #ignorecase { opacity:0.1; cursor:pointer; }
+	#search:hover, #search.show, #ignorecase:hover, #ignorecase.show { opacity:1; }
+	#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+	#title { text-anchor:middle; font-size:17px}
+	#unzoom { cursor:pointer; }
+	#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+	.hide { display:none; }
+	.parent { opacity:0.5; }
+</style>
+<script type="text/ecmascript">
+<![CDATA[
+	"use strict";
+	var details, searchbtn, unzoombtn, matchedtxt, svg, searching, currentSearchTerm, ignorecase, ignorecaseBtn;
+	function init(evt) {
+		details = document.getElementById("details").firstChild;
+		searchbtn = document.getElementById("search");
+		ignorecaseBtn = document.getElementById("ignorecase");
+		unzoombtn = document.getElementById("unzoom");
+		matchedtxt = document.getElementById("matched");
+		svg = document.getElementsByTagName("svg")[0];
+		searching = 0;
+		currentSearchTerm = null;
+
+		// use GET parameters to restore a flamegraphs state.
+		var params = get_params();
+		if (params.x && params.y)
+			zoom(find_group(document.querySelector('[x="' + params.x + '"][y="' + params.y + '"]')));
+                if (params.s) search(params.s);
+	}
+
+	// event listeners
+	window.addEventListener("click", function(e) {
+		var target = find_group(e.target);
+		if (target) {
+			if (target.nodeName == "a") {
+				if (e.ctrlKey === false) return;
+				e.preventDefault();
+			}
+			if (target.classList.contains("parent")) unzoom(true);
+			zoom(target);
+			if (!document.querySelector('.parent')) {
+				// we have basically done a clearzoom so clear the url
+				var params = get_params();
+				if (params.x) delete params.x;
+				if (params.y) delete params.y;
+				history.replaceState(null, null, parse_params(params));
+				unzoombtn.classList.add("hide");
+				return;
+			}
+
+			// set parameters for zoom state
+			var el = target.querySelector("rect");
+			if (el && el.attributes && el.attributes.y && el.attributes._orig_x) {
+				var params = get_params()
+				params.x = el.attributes._orig_x.value;
+				params.y = el.attributes.y.value;
+				history.replaceState(null, null, parse_params(params));
+			}
+		}
+		else if (e.target.id == "unzoom") clearzoom();
+		else if (e.target.id == "search") search_prompt();
+		else if (e.target.id == "ignorecase") toggle_ignorecase();
+	}, false)
+
+	// mouse-over for info
+	// show
+	window.addEventListener("mouseover", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = "Function: " + g_to_text(target);
+	}, false)
+
+	// clear
+	window.addEventListener("mouseout", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = ' ';
+	}, false)
+
+	// ctrl-F for search
+	// ctrl-I to toggle case-sensitive search
+	window.addEventListener("keydown",function (e) {
+		if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+			e.preventDefault();
+			search_prompt();
+		}
+		else if (e.ctrlKey && e.keyCode === 73) {
+			e.preventDefault();
+			toggle_ignorecase();
+		}
+	}, false)
+
+	// functions
+	function get_params() {
+		var params = {};
+		var paramsarr = window.location.search.substr(1).split('&');
+		for (var i = 0; i < paramsarr.length; ++i) {
+			var tmp = paramsarr[i].split("=");
+			if (!tmp[0] || !tmp[1]) continue;
+			params[tmp[0]]  = decodeURIComponent(tmp[1]);
+		}
+		return params;
+	}
+	function parse_params(params) {
+		var uri = "?";
+		for (var key in params) {
+			uri += key + '=' + encodeURIComponent(params[key]) + '&';
+		}
+		if (uri.slice(-1) == "&")
+			uri = uri.substring(0, uri.length - 1);
+		if (uri == '?')
+			uri = window.location.href.split('?')[0];
+		return uri;
+	}
+	function find_child(node, selector) {
+		var children = node.querySelectorAll(selector);
+		if (children.length) return children[0];
+	}
+	function find_group(node) {
+		var parent = node.parentElement;
+		if (!parent) return;
+		if (parent.id == "frames") return node;
+		return find_group(parent);
+	}
+	function orig_save(e, attr, val) {
+		if (e.attributes["_orig_" + attr] != undefined) return;
+		if (e.attributes[attr] == undefined) return;
+		if (val == undefined) val = e.attributes[attr].value;
+		e.setAttribute("_orig_" + attr, val);
+	}
+	function orig_load(e, attr) {
+		if (e.attributes["_orig_"+attr] == undefined) return;
+		e.attributes[attr].value = e.attributes["_orig_" + attr].value;
+		e.removeAttribute("_orig_"+attr);
+	}
+	function g_to_text(e) {
+		var text = find_child(e, "title").firstChild.nodeValue;
+		return (text)
+	}
+	function g_to_func(e) {
+		var func = g_to_text(e);
+		// if there's any manipulation we want to do to the function
+		// name before it's searched, do it here before returning.
+		return (func);
+	}
+	function update_text(e) {
+		var r = find_child(e, "rect");
+		var t = find_child(e, "text");
+		var w = parseFloat(r.attributes.width.value) -3;
+		var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+		t.attributes.x.value = parseFloat(r.attributes.x.value) + 3;
+
+		// Smaller than this size won't fit anything
+		if (w < 2 * 12 * 0.59) {
+			t.textContent = "";
+			return;
+		}
+
+		t.textContent = txt;
+		var sl = t.getSubStringLength(0, txt.length);
+		// check if only whitespace or if we can fit the entire string into width w
+		if (/^ *$/.test(txt) || sl < w)
+			return;
+
+		// this isn't perfect, but gives a good starting point
+		// and avoids calling getSubStringLength too often
+		var start = Math.floor((w/sl) * txt.length);
+		for (var x = start; x > 0; x = x-2) {
+			if (t.getSubStringLength(0, x + 2) <= w) {
+				t.textContent = txt.substring(0, x) + "..";
+				return;
+			}
+		}
+		t.textContent = "";
+	}
+
+	// zoom
+	function zoom_reset(e) {
+		if (e.attributes != undefined) {
+			orig_load(e, "x");
+			orig_load(e, "width");
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_reset(c[i]);
+		}
+	}
+	function zoom_child(e, x, ratio) {
+		if (e.attributes != undefined) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = (parseFloat(e.attributes.x.value) - x - 10) * ratio + 10;
+				if (e.tagName == "text")
+					e.attributes.x.value = find_child(e.parentNode, "rect[x]").attributes.x.value + 3;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseFloat(e.attributes.width.value) * ratio;
+			}
+		}
+
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_child(c[i], x - 10, ratio);
+		}
+	}
+	function zoom_parent(e) {
+		if (e.attributes) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = 10;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseInt(svg.width.baseVal.value) - (10 * 2);
+			}
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_parent(c[i]);
+		}
+	}
+	function zoom(node) {
+		var attr = find_child(node, "rect").attributes;
+		var width = parseFloat(attr.width.value);
+		var xmin = parseFloat(attr.x.value);
+		var xmax = parseFloat(xmin + width);
+		var ymin = parseFloat(attr.y.value);
+		var ratio = (svg.width.baseVal.value - 2 * 10) / width;
+
+		// XXX: Workaround for JavaScript float issues (fix me)
+		var fudge = 0.0001;
+
+		unzoombtn.classList.remove("hide");
+
+		var el = document.getElementById("frames").children;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var a = find_child(e, "rect").attributes;
+			var ex = parseFloat(a.x.value);
+			var ew = parseFloat(a.width.value);
+			var upstack;
+			// Is it an ancestor
+			if (0 == 0) {
+				upstack = parseFloat(a.y.value) > ymin;
+			} else {
+				upstack = parseFloat(a.y.value) < ymin;
+			}
+			if (upstack) {
+				// Direct ancestor
+				if (ex <= xmin && (ex+ew+fudge) >= xmax) {
+					e.classList.add("parent");
+					zoom_parent(e);
+					update_text(e);
+				}
+				// not in current path
+				else
+					e.classList.add("hide");
+			}
+			// Children maybe
+			else {
+				// no common path
+				if (ex < xmin || ex + fudge >= xmax) {
+					e.classList.add("hide");
+				}
+				else {
+					zoom_child(e, xmin, ratio);
+					update_text(e);
+				}
+			}
+		}
+		search();
+	}
+	function unzoom(dont_update_text) {
+		unzoombtn.classList.add("hide");
+		var el = document.getElementById("frames").children;
+		for(var i = 0; i < el.length; i++) {
+			el[i].classList.remove("parent");
+			el[i].classList.remove("hide");
+			zoom_reset(el[i]);
+			if(!dont_update_text) update_text(el[i]);
+		}
+		search();
+	}
+	function clearzoom() {
+		unzoom();
+
+		// remove zoom state
+		var params = get_params();
+		if (params.x) delete params.x;
+		if (params.y) delete params.y;
+		history.replaceState(null, null, parse_params(params));
+	}
+
+	// search
+	function toggle_ignorecase() {
+		ignorecase = !ignorecase;
+		if (ignorecase) {
+			ignorecaseBtn.classList.add("show");
+		} else {
+			ignorecaseBtn.classList.remove("show");
+		}
+		reset_search();
+		search();
+	}
+	function reset_search() {
+		var el = document.querySelectorAll("#frames rect");
+		for (var i = 0; i < el.length; i++) {
+			orig_load(el[i], "fill")
+		}
+		var params = get_params();
+		delete params.s;
+		history.replaceState(null, null, parse_params(params));
+	}
+	function search_prompt() {
+		if (!searching) {
+			var term = prompt("Enter a search term (regexp " +
+			    "allowed, eg: ^ext4_)"
+			    + (ignorecase ? ", ignoring case" : "")
+			    + "\nPress Ctrl-i to toggle case sensitivity", "");
+			if (term != null) search(term);
+		} else {
+			reset_search();
+			searching = 0;
+			currentSearchTerm = null;
+			searchbtn.classList.remove("show");
+			searchbtn.firstChild.nodeValue = "Search"
+			matchedtxt.classList.add("hide");
+			matchedtxt.firstChild.nodeValue = ""
+		}
+	}
+	function search(term) {
+		if (term) currentSearchTerm = term;
+		if (currentSearchTerm === null) return;
+
+		var re = new RegExp(currentSearchTerm, ignorecase ? 'i' : '');
+		var el = document.getElementById("frames").children;
+		var matches = new Object();
+		var maxwidth = 0;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var func = g_to_func(e);
+			var rect = find_child(e, "rect");
+			if (func == null || rect == null)
+				continue;
+
+			// Save max width. Only works as we have a root frame
+			var w = parseFloat(rect.attributes.width.value);
+			if (w > maxwidth)
+				maxwidth = w;
+
+			if (func.match(re)) {
+				// highlight
+				var x = parseFloat(rect.attributes.x.value);
+				orig_save(rect, "fill");
+				rect.attributes.fill.value = "rgb(230,0,230)";
+
+				// remember matches
+				if (matches[x] == undefined) {
+					matches[x] = w;
+				} else {
+					if (w > matches[x]) {
+						// overwrite with parent
+						matches[x] = w;
+					}
+				}
+				searching = 1;
+			}
+		}
+		if (!searching)
+			return;
+		var params = get_params();
+		params.s = currentSearchTerm;
+		history.replaceState(null, null, parse_params(params));
+
+		searchbtn.classList.add("show");
+		searchbtn.firstChild.nodeValue = "Reset Search";
+
+		// calculate percent matched, excluding vertical overlap
+		var count = 0;
+		var lastx = -1;
+		var lastw = 0;
+		var keys = Array();
+		for (k in matches) {
+			if (matches.hasOwnProperty(k))
+				keys.push(k);
+		}
+		// sort the matched frames by their x location
+		// ascending, then width descending
+		keys.sort(function(a, b){
+			return a - b;
+		});
+		// Step through frames saving only the biggest bottom-up frames
+		// thanks to the sort order. This relies on the tree property
+		// where children are always smaller than their parents.
+		var fudge = 0.0001;	// JavaScript floating point
+		for (var k in keys) {
+			var x = parseFloat(keys[k]);
+			var w = matches[keys[k]];
+			if (x >= lastx + lastw - fudge) {
+				count += w;
+				lastx = x;
+				lastw = w;
+			}
+		}
+		// display matched percent
+		matchedtxt.classList.remove("hide");
+		var pct = 100 * count / maxwidth;
+		if (pct != 100) pct = pct.toFixed(1)
+		matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+	}
+]]>
+</script>
+<rect x="0.0" y="0" width="1200.0" height="790.0" fill="url(#background)"  />
+<text id="title" x="600.00" y="24" >5000 cpu</text>
+<text id="details" x="10.00" y="773" > </text>
+<text id="unzoom" x="10.00" y="24" class="hide">Reset Zoom</text>
+<text id="search" x="1090.00" y="24" >Search</text>
+<text id="ignorecase" x="1174.00" y="24" >ic</text>
+<text id="matched" x="1090.00" y="773" > </text>
+<g id="frames">
+<g >
+<title>Compiler::compile_method (4 samples, 0.96%)</title><rect x="89.4" y="613" width="11.4" height="15.0" fill="rgb(229,229,69)" rx="2" ry="2" />
+<text  x="92.42" y="623.5" ></text>
+</g>
+<g >
+<title>IndexSetIterator::advance_and_next (1 samples, 0.24%)</title><rect x="44.0" y="517" width="2.9" height="15.0" fill="rgb(190,190,55)" rx="2" ry="2" />
+<text  x="47.04" y="527.5" ></text>
+</g>
+<g >
+<title>java/util/HashMap.getNode (25 samples, 6.01%)</title><rect x="1008.5" y="597" width="70.9" height="15.0" fill="rgb(52,166,166)" rx="2" ry="2" />
+<text  x="1011.46" y="607.5" >java/uti..</text>
+</g>
+<g >
+<title>PhaseIdealLoop::is_dominator (1 samples, 0.24%)</title><rect x="63.9" y="453" width="2.8" height="15.0" fill="rgb(214,214,64)" rx="2" ry="2" />
+<text  x="66.89" y="463.5" ></text>
+</g>
+<g >
+<title>java/lang/invoke/VarHandleGuards.guard_LJ_I (1 samples, 0.24%)</title><rect x="994.3" y="485" width="2.8" height="15.0" fill="rgb(81,193,193)" rx="2" ry="2" />
+<text  x="997.28" y="495.5" ></text>
+</g>
+<g >
+<title>OptoRuntime::new_array_C (1 samples, 0.24%)</title><rect x="1079.4" y="613" width="2.8" height="15.0" fill="rgb(206,206,61)" rx="2" ry="2" />
+<text  x="1082.38" y="623.5" ></text>
+</g>
+<g >
+<title>G1ConcurrentRefineThread::run_service (2 samples, 0.48%)</title><rect x="10.0" y="645" width="5.7" height="15.0" fill="rgb(179,179,51)" rx="2" ry="2" />
+<text  x="13.00" y="655.5" ></text>
+</g>
+<g >
+<title>java/lang/invoke/VarHandleGuards.guard_LJ_J (4 samples, 0.96%)</title><rect x="997.1" y="485" width="11.4" height="15.0" fill="rgb(73,186,186)" rx="2" ry="2" />
+<text  x="1000.12" y="495.5" ></text>
+</g>
+<g >
+<title>java/util/HashMap.put (2 samples, 0.48%)</title><rect x="219.9" y="597" width="5.7" height="15.0" fill="rgb(53,203,53)" rx="2" ry="2" />
+<text  x="222.90" y="607.5" ></text>
+</g>
+<g >
+<title>one/nio/util/ByteArrayBuilder.&lt;init&gt; (2 samples, 0.48%)</title><rect x="256.8" y="565" width="5.7" height="15.0" fill="rgb(103,213,213)" rx="2" ry="2" />
+<text  x="259.78" y="575.5" ></text>
+</g>
+<g >
+<title>os::javaTimeMillis (2 samples, 0.48%)</title><rect x="1184.3" y="693" width="5.7" height="15.0" fill="rgb(207,207,61)" rx="2" ry="2" />
+<text  x="1187.33" y="703.5" ></text>
+</g>
+<g >
+<title>ciMethodData::load_data (1 samples, 0.24%)</title><rect x="92.3" y="389" width="2.8" height="15.0" fill="rgb(192,192,56)" rx="2" ry="2" />
+<text  x="95.26" y="399.5" ></text>
+</g>
+<g >
+<title>PhaseRenumberLive::PhaseRenumberLive (1 samples, 0.24%)</title><rect x="75.2" y="565" width="2.9" height="15.0" fill="rgb(198,198,58)" rx="2" ry="2" />
+<text  x="78.24" y="575.5" ></text>
+</g>
+<g >
+<title>RequestHandler0_get.handleRequest (267 samples, 64.18%)</title><rect x="251.1" y="629" width="757.4" height="15.0" fill="rgb(79,192,192)" rx="2" ry="2" />
+<text  x="254.11" y="639.5" >RequestHandler0_get.handleRequest</text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl.toArray (1 samples, 0.24%)</title><rect x="855.3" y="581" width="2.8" height="15.0" fill="rgb(105,215,215)" rx="2" ry="2" />
+<text  x="858.29" y="591.5" ></text>
+</g>
+<g >
+<title>one/nio/server/SelectorThread.run (383 samples, 92.07%)</title><rect x="103.6" y="725" width="1086.4" height="15.0" fill="rgb(91,238,91)" rx="2" ry="2" />
+<text  x="106.61" y="735.5" >one/nio/server/SelectorThread.run</text>
+</g>
+<g >
+<title>jdk/internal/misc/ScopedMemoryAccess.getLongUnaligned (4 samples, 0.96%)</title><rect x="997.1" y="437" width="11.4" height="15.0" fill="rgb(100,211,211)" rx="2" ry="2" />
+<text  x="1000.12" y="447.5" ></text>
+</g>
+<g >
+<title>PhaseCFG::schedule_late (1 samples, 0.24%)</title><rect x="27.0" y="533" width="2.9" height="15.0" fill="rgb(182,182,52)" rx="2" ry="2" />
+<text  x="30.02" y="543.5" ></text>
+</g>
+<g >
+<title>jint_arraycopy (1 samples, 0.24%)</title><rect x="1085.0" y="485" width="2.9" height="15.0" fill="rgb(202,53,53)" rx="2" ry="2" />
+<text  x="1088.05" y="495.5" ></text>
+</g>
+<g >
+<title>Parse::Parse (1 samples, 0.24%)</title><rect x="86.6" y="373" width="2.8" height="15.0" fill="rgb(184,184,53)" rx="2" ry="2" />
+<text  x="89.59" y="383.5" ></text>
+</g>
+<g >
+<title>ThreadTotalCPUTimeClosure::do_thread (1 samples, 0.24%)</title><rect x="12.8" y="597" width="2.9" height="15.0" fill="rgb(207,207,61)" rx="2" ry="2" />
+<text  x="15.84" y="607.5" ></text>
+</g>
+<g >
+<title>jbyte_disjoint_arraycopy (1 samples, 0.24%)</title><rect x="253.9" y="565" width="2.9" height="15.0" fill="rgb(203,55,55)" rx="2" ry="2" />
+<text  x="256.94" y="575.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/SegmentBulkOperations.mismatch (30 samples, 7.21%)</title><rect x="909.2" y="485" width="85.1" height="15.0" fill="rgb(63,177,177)" rx="2" ry="2" />
+<text  x="912.18" y="495.5" >jdk/intern..</text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (14 samples, 3.37%)</title><rect x="174.5" y="581" width="39.7" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="177.52" y="591.5" >/us..</text>
+</g>
+<g >
+<title>Compilation::Compilation (4 samples, 0.96%)</title><rect x="89.4" y="597" width="11.4" height="15.0" fill="rgb(217,217,65)" rx="2" ry="2" />
+<text  x="92.42" y="607.5" ></text>
+</g>
+<g >
+<title>Dict::Insert (1 samples, 0.24%)</title><rect x="66.7" y="437" width="2.9" height="15.0" fill="rgb(218,218,65)" rx="2" ry="2" />
+<text  x="69.73" y="447.5" ></text>
+</g>
+<g >
+<title>all (416 samples, 100%)</title><rect x="10.0" y="741" width="1180.0" height="15.0" fill="rgb(209,63,63)" rx="2" ry="2" />
+<text  x="13.00" y="751.5" ></text>
+</g>
+<g >
+<title>java/lang/String.charAt (2 samples, 0.48%)</title><rect x="268.1" y="533" width="5.7" height="15.0" fill="rgb(53,168,168)" rx="2" ry="2" />
+<text  x="271.12" y="543.5" ></text>
+</g>
+<g >
+<title>__clock_gettime (1 samples, 0.24%)</title><rect x="1184.3" y="677" width="2.9" height="15.0" fill="rgb(234,99,99)" rx="2" ry="2" />
+<text  x="1187.33" y="687.5" ></text>
+</g>
+<g >
+<title>DebugInformationRecorder::serialize_scope_values (1 samples, 0.24%)</title><rect x="61.1" y="501" width="2.8" height="15.0" fill="rgb(206,206,61)" rx="2" ry="2" />
+<text  x="64.06" y="511.5" ></text>
+</g>
+<g >
+<title>java/lang/invoke/VarHandleSegmentAsLongs.get (4 samples, 0.96%)</title><rect x="997.1" y="469" width="11.4" height="15.0" fill="rgb(66,179,179)" rx="2" ry="2" />
+<text  x="1000.12" y="479.5" ></text>
+</g>
+<g >
+<title>one/nio/util/URLEncoder.decode (1 samples, 0.24%)</title><rect x="852.5" y="581" width="2.8" height="15.0" fill="rgb(80,227,80)" rx="2" ry="2" />
+<text  x="855.45" y="591.5" ></text>
+</g>
+<g >
+<title>java/util/HashMap$HashIterator.nextNode (1 samples, 0.24%)</title><rect x="123.5" y="661" width="2.8" height="15.0" fill="rgb(53,168,168)" rx="2" ry="2" />
+<text  x="126.46" y="671.5" ></text>
+</g>
+<g >
+<title>PhaseIdealLoop::ctrl_of_all_uses_out_of_loop (1 samples, 0.24%)</title><rect x="63.9" y="485" width="2.8" height="15.0" fill="rgb(180,180,52)" rx="2" ry="2" />
+<text  x="66.89" y="495.5" ></text>
+</g>
+<g >
+<title>PhaseCFG::do_global_code_motion (4 samples, 0.96%)</title><rect x="24.2" y="565" width="11.3" height="15.0" fill="rgb(210,210,62)" rx="2" ry="2" />
+<text  x="27.18" y="575.5" ></text>
+</g>
+<g >
+<title>one/nio/util/Utf8.read_[1] (1 samples, 0.24%)</title><rect x="1082.2" y="645" width="2.8" height="15.0" fill="rgb(237,104,104)" rx="2" ry="2" />
+<text  x="1085.21" y="655.5" ></text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (199 samples, 47.84%)</title><rect x="282.3" y="373" width="564.5" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="285.31" y="383.5" >/usr/lib/aarch64-linux-gnu/libc.so.6</text>
+</g>
+<g >
+<title>Parse::do_call (2 samples, 0.48%)</title><rect x="83.8" y="437" width="5.6" height="15.0" fill="rgb(225,225,68)" rx="2" ry="2" />
+<text  x="86.75" y="447.5" ></text>
+</g>
+<g >
+<title>ConcurrentGCThread::run (2 samples, 0.48%)</title><rect x="10.0" y="661" width="5.7" height="15.0" fill="rgb(227,227,69)" rx="2" ry="2" />
+<text  x="13.00" y="671.5" ></text>
+</g>
+<g >
+<title>Compile::Code_Gen (17 samples, 4.09%)</title><rect x="15.7" y="581" width="48.2" height="15.0" fill="rgb(196,196,57)" rx="2" ry="2" />
+<text  x="18.67" y="591.5" >Comp..</text>
+</g>
+<g >
+<title>PredictedCallGenerator::generate (1 samples, 0.24%)</title><rect x="86.6" y="405" width="2.8" height="15.0" fill="rgb(176,176,50)" rx="2" ry="2" />
+<text  x="89.59" y="415.5" ></text>
+</g>
+<g >
+<title>java/util/HashSet.add (2 samples, 0.48%)</title><rect x="219.9" y="613" width="5.7" height="15.0" fill="rgb(85,197,197)" rx="2" ry="2" />
+<text  x="222.90" y="623.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SelectorImpl.lockAndDoSelect (21 samples, 5.05%)</title><rect x="168.8" y="677" width="59.6" height="15.0" fill="rgb(53,203,53)" rx="2" ry="2" />
+<text  x="171.85" y="687.5" >sun/ni..</text>
+</g>
+<g >
+<title>Compile::disconnect_useless_nodes (2 samples, 0.48%)</title><rect x="78.1" y="581" width="5.7" height="15.0" fill="rgb(212,212,63)" rx="2" ry="2" />
+<text  x="81.08" y="591.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/EPollSelectorImpl.doSelect (21 samples, 5.05%)</title><rect x="168.8" y="661" width="59.6" height="15.0" fill="rgb(109,219,219)" rx="2" ry="2" />
+<text  x="171.85" y="671.5" >sun/ni..</text>
+</g>
+<g >
+<title>MemAllocator::mem_allocate (1 samples, 0.24%)</title><rect x="1079.4" y="565" width="2.8" height="15.0" fill="rgb(199,199,59)" rx="2" ry="2" />
+<text  x="1082.38" y="575.5" ></text>
+</g>
+<g >
+<title>IndexSetIterator::advance_and_next (1 samples, 0.24%)</title><rect x="58.2" y="517" width="2.9" height="15.0" fill="rgb(190,190,55)" rx="2" ry="2" />
+<text  x="61.22" y="527.5" ></text>
+</g>
+<g >
+<title>Parse::do_one_block (1 samples, 0.24%)</title><rect x="86.6" y="341" width="2.8" height="15.0" fill="rgb(213,213,64)" rx="2" ry="2" />
+<text  x="89.59" y="351.5" ></text>
+</g>
+<g >
+<title>ciMethod::bci_block_start (1 samples, 0.24%)</title><rect x="89.4" y="453" width="2.9" height="15.0" fill="rgb(225,225,68)" rx="2" ry="2" />
+<text  x="92.42" y="463.5" ></text>
+</g>
+<g >
+<title>one/nio/util/Utf8.length (4 samples, 0.96%)</title><rect x="262.5" y="549" width="11.3" height="15.0" fill="rgb(93,205,205)" rx="2" ry="2" />
+<text  x="265.45" y="559.5" ></text>
+</g>
+<g >
+<title>one/nio/http/Request.getParameter (1 samples, 0.24%)</title><rect x="852.5" y="597" width="2.8" height="15.0" fill="rgb(60,174,174)" rx="2" ry="2" />
+<text  x="855.45" y="607.5" ></text>
+</g>
+<g >
+<title>Compile::call_generator (1 samples, 0.24%)</title><rect x="86.6" y="117" width="2.8" height="15.0" fill="rgb(209,209,62)" rx="2" ry="2" />
+<text  x="89.59" y="127.5" ></text>
+</g>
+<g >
+<title>one/nio/net/JavaSelector$1.hasNext (1 samples, 0.24%)</title><rect x="115.0" y="709" width="2.8" height="15.0" fill="rgb(73,221,73)" rx="2" ry="2" />
+<text  x="117.95" y="719.5" ></text>
+</g>
+<g >
+<title>LIR_Assembler::emit_lir_list (1 samples, 0.24%)</title><rect x="95.1" y="517" width="2.8" height="15.0" fill="rgb(207,207,61)" rx="2" ry="2" />
+<text  x="98.10" y="527.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/IOUtil.readIntoNativeBuffer (30 samples, 7.21%)</title><rect x="1093.6" y="581" width="85.1" height="15.0" fill="rgb(68,181,181)" rx="2" ry="2" />
+<text  x="1096.56" y="591.5" >sun/nio/ch..</text>
+</g>
+<g >
+<title>G1ConcurrentRefine::threads_do (1 samples, 0.24%)</title><rect x="12.8" y="613" width="2.9" height="15.0" fill="rgb(184,184,53)" rx="2" ry="2" />
+<text  x="15.84" y="623.5" ></text>
+</g>
+<g >
+<title>Java_sun_nio_ch_SocketDispatcher_write0 (201 samples, 48.32%)</title><rect x="276.6" y="405" width="570.2" height="15.0" fill="rgb(231,96,96)" rx="2" ry="2" />
+<text  x="279.63" y="415.5" >Java_sun_nio_ch_SocketDispatcher_write0</text>
+</g>
+<g >
+<title>PhaseIterGVN::transform_old (1 samples, 0.24%)</title><rect x="69.6" y="533" width="2.8" height="15.0" fill="rgb(190,190,55)" rx="2" ry="2" />
+<text  x="72.57" y="543.5" ></text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.processHttpBuffer (298 samples, 71.63%)</title><rect x="239.8" y="677" width="845.2" height="15.0" fill="rgb(91,238,91)" rx="2" ry="2" />
+<text  x="242.76" y="687.5" >one/nio/http/HttpSession.processHttpBuffer</text>
+</g>
+<g >
+<title>os::thread_cpu_time (1 samples, 0.24%)</title><rect x="12.8" y="581" width="2.9" height="15.0" fill="rgb(214,214,64)" rx="2" ry="2" />
+<text  x="15.84" y="591.5" ></text>
+</g>
+<g >
+<title>ciMethod::has_compiled_code (1 samples, 0.24%)</title><rect x="86.6" y="53" width="2.8" height="15.0" fill="rgb(202,202,59)" rx="2" ry="2" />
+<text  x="89.59" y="63.5" ></text>
+</g>
+<g >
+<title>PhaseCFG::remove_empty_blocks (1 samples, 0.24%)</title><rect x="35.5" y="565" width="2.9" height="15.0" fill="rgb(197,197,58)" rx="2" ry="2" />
+<text  x="38.53" y="575.5" ></text>
+</g>
+<g >
+<title>break_stack_range (1 samples, 0.24%)</title><rect x="100.8" y="725" width="2.8" height="15.0" fill="rgb(200,50,50)" rx="2" ry="2" />
+<text  x="103.77" y="735.5" ></text>
+</g>
+<g >
+<title>CProjNode::is_block_proj (1 samples, 0.24%)</title><rect x="35.5" y="549" width="2.9" height="15.0" fill="rgb(189,189,55)" rx="2" ry="2" />
+<text  x="38.53" y="559.5" ></text>
+</g>
+<g >
+<title>__clock_gettime (10 samples, 2.40%)</title><rect x="134.8" y="677" width="28.4" height="15.0" fill="rgb(234,99,99)" rx="2" ry="2" />
+<text  x="137.81" y="687.5" >__..</text>
+</g>
+<g >
+<title>PhaseIdealLoop::try_sink_out_of_loop (1 samples, 0.24%)</title><rect x="63.9" y="501" width="2.8" height="15.0" fill="rgb(182,182,52)" rx="2" ry="2" />
+<text  x="66.89" y="511.5" ></text>
+</g>
+<g >
+<title>PhaseIterGVN::transform_old (1 samples, 0.24%)</title><rect x="72.4" y="549" width="2.8" height="15.0" fill="rgb(190,190,55)" rx="2" ry="2" />
+<text  x="75.40" y="559.5" ></text>
+</g>
+<g >
+<title>one/nio/net/JavaSocket.read (35 samples, 8.41%)</title><rect x="1085.0" y="661" width="99.3" height="15.0" fill="rgb(86,198,198)" rx="2" ry="2" />
+<text  x="1088.05" y="671.5" >one/nio/net/..</text>
+</g>
+<g >
+<title>InlineTree::ok_to_inline (1 samples, 0.24%)</title><rect x="86.6" y="101" width="2.8" height="15.0" fill="rgb(201,201,59)" rx="2" ry="2" />
+<text  x="89.59" y="111.5" ></text>
+</g>
+<g >
+<title>Matcher::match (3 samples, 0.72%)</title><rect x="15.7" y="565" width="8.5" height="15.0" fill="rgb(223,223,67)" rx="2" ry="2" />
+<text  x="18.67" y="575.5" ></text>
+</g>
+<g >
+<title>Matcher::match_tree (3 samples, 0.72%)</title><rect x="15.7" y="533" width="8.5" height="15.0" fill="rgb(218,218,65)" rx="2" ry="2" />
+<text  x="18.67" y="543.5" ></text>
+</g>
+<g >
+<title>ru/vk/itmo/test/reference/dao/SSTable.entryBinarySearch (53 samples, 12.74%)</title><rect x="858.1" y="533" width="150.4" height="15.0" fill="rgb(63,177,177)" rx="2" ry="2" />
+<text  x="861.12" y="543.5" >ru/vk/itmo/test/ref..</text>
+</g>
+<g >
+<title>PhaseIterGVN::transform_old (1 samples, 0.24%)</title><rect x="66.7" y="533" width="2.9" height="15.0" fill="rgb(190,190,55)" rx="2" ry="2" />
+<text  x="69.73" y="543.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/IOUtil.write (202 samples, 48.56%)</title><rect x="273.8" y="485" width="573.0" height="15.0" fill="rgb(52,167,167)" rx="2" ry="2" />
+<text  x="276.80" y="495.5" >sun/nio/ch/IOUtil.write</text>
+</g>
+<g >
+<title>JavaThread::thread_main_inner (30 samples, 7.21%)</title><rect x="15.7" y="661" width="85.1" height="15.0" fill="rgb(198,198,58)" rx="2" ry="2" />
+<text  x="18.67" y="671.5" >JavaThread..</text>
+</g>
+<g >
+<title>epoll_pwait (14 samples, 3.37%)</title><rect x="174.5" y="613" width="39.7" height="15.0" fill="rgb(211,66,66)" rx="2" ry="2" />
+<text  x="177.52" y="623.5" >epo..</text>
+</g>
+<g >
+<title>Parse::do_all_blocks (2 samples, 0.48%)</title><rect x="83.8" y="469" width="5.6" height="15.0" fill="rgb(175,175,50)" rx="2" ry="2" />
+<text  x="86.75" y="479.5" ></text>
+</g>
+<g >
+<title>InstanceKlass::allocate_objArray (1 samples, 0.24%)</title><rect x="1079.4" y="597" width="2.8" height="15.0" fill="rgb(180,180,51)" rx="2" ry="2" />
+<text  x="1082.38" y="607.5" ></text>
+</g>
+<g >
+<title>GraphBuilder::invoke (1 samples, 0.24%)</title><rect x="92.3" y="453" width="2.8" height="15.0" fill="rgb(216,216,64)" rx="2" ry="2" />
+<text  x="95.26" y="463.5" ></text>
+</g>
+<g >
+<title>G1CollectionSet::iterate (1 samples, 0.24%)</title><rect x="10.0" y="597" width="2.8" height="15.0" fill="rgb(184,184,53)" rx="2" ry="2" />
+<text  x="13.00" y="607.5" ></text>
+</g>
+<g >
+<title>Java_sun_nio_ch_EPoll_wait (15 samples, 3.61%)</title><rect x="171.7" y="629" width="42.5" height="15.0" fill="rgb(224,85,85)" rx="2" ry="2" />
+<text  x="174.68" y="639.5" >Java..</text>
+</g>
+<g >
+<title>PhaseIdealLoop::build_and_optimize (1 samples, 0.24%)</title><rect x="63.9" y="549" width="2.8" height="15.0" fill="rgb(222,222,67)" rx="2" ry="2" />
+<text  x="66.89" y="559.5" ></text>
+</g>
+<g >
+<title>jdk/internal/misc/ScopedMemoryAccess.getLongUnalignedInternal (4 samples, 0.96%)</title><rect x="997.1" y="421" width="11.4" height="15.0" fill="rgb(94,205,205)" rx="2" ry="2" />
+<text  x="1000.12" y="431.5" ></text>
+</g>
+<g >
+<title>Compilation::build_hir (2 samples, 0.48%)</title><rect x="89.4" y="549" width="5.7" height="15.0" fill="rgb(189,189,55)" rx="2" ry="2" />
+<text  x="92.42" y="559.5" ></text>
+</g>
+<g >
+<title>PhaseIterGVN::optimize (1 samples, 0.24%)</title><rect x="69.6" y="549" width="2.8" height="15.0" fill="rgb(207,207,61)" rx="2" ry="2" />
+<text  x="72.57" y="559.5" ></text>
+</g>
+<g >
+<title>PhaseChaitin::stretch_base_pointer_live_ranges (1 samples, 0.24%)</title><rect x="49.7" y="549" width="2.8" height="15.0" fill="rgb(182,182,52)" rx="2" ry="2" />
+<text  x="52.71" y="559.5" ></text>
+</g>
+<g >
+<title>PhaseCFG::global_code_motion (4 samples, 0.96%)</title><rect x="24.2" y="549" width="11.3" height="15.0" fill="rgb(184,184,53)" rx="2" ry="2" />
+<text  x="27.18" y="559.5" ></text>
+</g>
+<g >
+<title>LoadNode::Identity (1 samples, 0.24%)</title><rect x="66.7" y="517" width="2.9" height="15.0" fill="rgb(197,197,58)" rx="2" ry="2" />
+<text  x="69.73" y="527.5" ></text>
+</g>
+<g >
+<title>ConstraintCastNode::Value (1 samples, 0.24%)</title><rect x="72.4" y="517" width="2.8" height="15.0" fill="rgb(225,225,68)" rx="2" ry="2" />
+<text  x="75.40" y="527.5" ></text>
+</g>
+<g >
+<title>one/nio/util/ByteArrayBuilder.append (4 samples, 0.96%)</title><rect x="262.5" y="565" width="11.3" height="15.0" fill="rgb(69,183,183)" rx="2" ry="2" />
+<text  x="265.45" y="575.5" ></text>
+</g>
+<g >
+<title>G1ConcurrentRefine::RemSetSamplingClosure::do_heap_region (1 samples, 0.24%)</title><rect x="10.0" y="581" width="2.8" height="15.0" fill="rgb(213,213,63)" rx="2" ry="2" />
+<text  x="13.00" y="591.5" ></text>
+</g>
+<g >
+<title>clock_gettime@plt (1 samples, 0.24%)</title><rect x="1187.2" y="677" width="2.8" height="15.0" fill="rgb(227,89,89)" rx="2" ry="2" />
+<text  x="1190.16" y="687.5" ></text>
+</g>
+<g >
+<title>java/util/HashMap$KeyIterator.next (1 samples, 0.24%)</title><rect x="123.5" y="677" width="2.8" height="15.0" fill="rgb(62,176,176)" rx="2" ry="2" />
+<text  x="126.46" y="687.5" ></text>
+</g>
+<g >
+<title>Parse::Parse (1 samples, 0.24%)</title><rect x="86.6" y="277" width="2.8" height="15.0" fill="rgb(184,184,53)" rx="2" ry="2" />
+<text  x="89.59" y="287.5" ></text>
+</g>
+<g >
+<title>jdk/internal/misc/ScopedMemoryAccess.getByteInternal (1 samples, 0.24%)</title><rect x="994.3" y="421" width="2.8" height="15.0" fill="rgb(107,217,217)" rx="2" ry="2" />
+<text  x="997.28" y="431.5" ></text>
+</g>
+<g >
+<title>CastLLNode::Value (1 samples, 0.24%)</title><rect x="72.4" y="533" width="2.8" height="15.0" fill="rgb(195,195,57)" rx="2" ry="2" />
+<text  x="75.40" y="543.5" ></text>
+</g>
+<g >
+<title>one/nio/net/Session.read (35 samples, 8.41%)</title><rect x="1085.0" y="677" width="99.3" height="15.0" fill="rgb(85,197,197)" rx="2" ry="2" />
+<text  x="1088.05" y="687.5" >one/nio/net/..</text>
+</g>
+<g >
+<title>jdk/internal/misc/ScopedMemoryAccess.getByte (1 samples, 0.24%)</title><rect x="994.3" y="437" width="2.8" height="15.0" fill="rgb(53,168,168)" rx="2" ry="2" />
+<text  x="997.28" y="447.5" ></text>
+</g>
+<g >
+<title>Compilation::emit_lir (1 samples, 0.24%)</title><rect x="97.9" y="549" width="2.9" height="15.0" fill="rgb(189,189,55)" rx="2" ry="2" />
+<text  x="100.93" y="559.5" ></text>
+</g>
+<g >
+<title>ParseGenerator::generate (1 samples, 0.24%)</title><rect x="86.6" y="197" width="2.8" height="15.0" fill="rgb(228,228,69)" rx="2" ry="2" />
+<text  x="89.59" y="207.5" ></text>
+</g>
+<g >
+<title>TypeLong::filter_helper (1 samples, 0.24%)</title><rect x="72.4" y="501" width="2.8" height="15.0" fill="rgb(179,179,51)" rx="2" ry="2" />
+<text  x="75.40" y="511.5" ></text>
+</g>
+<g >
+<title>PhaseCFG::schedule_local (2 samples, 0.48%)</title><rect x="29.9" y="533" width="5.6" height="15.0" fill="rgb(179,179,51)" rx="2" ry="2" />
+<text  x="32.86" y="543.5" ></text>
+</g>
+<g >
+<title>WallClock::signalHandler (1 samples, 0.24%)</title><rect x="211.4" y="549" width="2.8" height="15.0" fill="rgb(219,219,66)" rx="2" ry="2" />
+<text  x="214.39" y="559.5" ></text>
+</g>
+<g >
+<title>ru/vk/itmo/test/reference/dao/ReferenceDao.get (53 samples, 12.74%)</title><rect x="858.1" y="581" width="150.4" height="15.0" fill="rgb(55,169,169)" rx="2" ry="2" />
+<text  x="861.12" y="591.5" >ru/vk/itmo/test/ref..</text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (28 samples, 6.73%)</title><rect x="1096.4" y="485" width="79.4" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="1099.39" y="495.5" >/usr/lib/..</text>
+</g>
+<g >
+<title>one/nio/http/PathMapper.find (25 samples, 6.01%)</title><rect x="1008.5" y="629" width="70.9" height="15.0" fill="rgb(75,188,188)" rx="2" ry="2" />
+<text  x="1011.46" y="639.5" >one/nio/..</text>
+</g>
+<g >
+<title>sun/nio/ch/SelectorImpl.processReadyEvents (2 samples, 0.48%)</title><rect x="219.9" y="629" width="5.7" height="15.0" fill="rgb(63,177,177)" rx="2" ry="2" />
+<text  x="222.90" y="639.5" ></text>
+</g>
+<g >
+<title>java/lang/invoke/VarHandleSegmentAsBytes.get (1 samples, 0.24%)</title><rect x="994.3" y="469" width="2.8" height="15.0" fill="rgb(95,206,206)" rx="2" ry="2" />
+<text  x="997.28" y="479.5" ></text>
+</g>
+<g >
+<title>LinearScanWalker::activate_current (1 samples, 0.24%)</title><rect x="97.9" y="501" width="2.9" height="15.0" fill="rgb(181,181,52)" rx="2" ry="2" />
+<text  x="100.93" y="511.5" ></text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (14 samples, 3.37%)</title><rect x="174.5" y="597" width="39.7" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="177.52" y="607.5" >/us..</text>
+</g>
+<g >
+<title>one/nio/util/Utf8.toAsciiString_[1] (1 samples, 0.24%)</title><rect x="1082.2" y="613" width="2.8" height="15.0" fill="rgb(248,120,120)" rx="2" ry="2" />
+<text  x="1085.21" y="623.5" ></text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.parseRequest (2 samples, 0.48%)</title><rect x="1079.4" y="661" width="5.6" height="15.0" fill="rgb(83,195,195)" rx="2" ry="2" />
+<text  x="1082.38" y="671.5" ></text>
+</g>
+<g >
+<title>__kernel_clock_gettime (1 samples, 0.24%)</title><rect x="12.8" y="549" width="2.9" height="15.0" fill="rgb(229,92,92)" rx="2" ry="2" />
+<text  x="15.84" y="559.5" ></text>
+</g>
+<g >
+<title>one/nio/net/JavaSelector.select (38 samples, 9.13%)</title><rect x="120.6" y="709" width="107.8" height="15.0" fill="rgb(57,206,57)" rx="2" ry="2" />
+<text  x="123.62" y="719.5" >one/nio/net/J..</text>
+</g>
+<g >
+<title>unsafe_arraycopy (1 samples, 0.24%)</title><rect x="1090.7" y="485" width="2.9" height="15.0" fill="rgb(230,95,95)" rx="2" ry="2" />
+<text  x="1093.72" y="495.5" ></text>
+</g>
+<g >
+<title>clock_gettime@plt (2 samples, 0.48%)</title><rect x="163.2" y="677" width="5.6" height="15.0" fill="rgb(227,89,89)" rx="2" ry="2" />
+<text  x="166.17" y="687.5" ></text>
+</g>
+<g >
+<title>PhaseIFG::Compute_Effective_Degree (1 samples, 0.24%)</title><rect x="52.5" y="549" width="2.9" height="15.0" fill="rgb(183,183,52)" rx="2" ry="2" />
+<text  x="55.55" y="559.5" ></text>
+</g>
+<g >
+<title>C2Compiler::compile_method (26 samples, 6.25%)</title><rect x="15.7" y="613" width="73.7" height="15.0" fill="rgb(223,223,67)" rx="2" ry="2" />
+<text  x="18.67" y="623.5" >C2Compil..</text>
+</g>
+<g >
+<title>MemNode::maybe_all_controls_dominate (1 samples, 0.24%)</title><rect x="69.6" y="469" width="2.8" height="15.0" fill="rgb(207,207,61)" rx="2" ry="2" />
+<text  x="72.57" y="479.5" ></text>
+</g>
+<g >
+<title>G1PrimaryConcurrentRefineThread::do_refinement_step (1 samples, 0.24%)</title><rect x="10.0" y="629" width="2.8" height="15.0" fill="rgb(219,219,66)" rx="2" ry="2" />
+<text  x="13.00" y="639.5" ></text>
+</g>
+<g >
+<title>Parse::do_call (1 samples, 0.24%)</title><rect x="86.6" y="133" width="2.8" height="15.0" fill="rgb(225,225,68)" rx="2" ry="2" />
+<text  x="89.59" y="143.5" ></text>
+</g>
+<g >
+<title>ciTypeFlow::flow_types (1 samples, 0.24%)</title><rect x="83.8" y="357" width="2.8" height="15.0" fill="rgb(229,229,69)" rx="2" ry="2" />
+<text  x="86.75" y="367.5" ></text>
+</g>
+<g >
+<title>Type::hashcons (1 samples, 0.24%)</title><rect x="66.7" y="453" width="2.9" height="15.0" fill="rgb(214,214,64)" rx="2" ry="2" />
+<text  x="69.73" y="463.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl.get (4 samples, 0.96%)</title><rect x="997.1" y="501" width="11.4" height="15.0" fill="rgb(105,215,215)" rx="2" ry="2" />
+<text  x="1000.12" y="511.5" ></text>
+</g>
+<g >
+<title>java/lang/invoke/VarHandleSegmentAsBytes.get (1 samples, 0.24%)</title><rect x="994.3" y="453" width="2.8" height="15.0" fill="rgb(95,206,206)" rx="2" ry="2" />
+<text  x="997.28" y="463.5" ></text>
+</g>
+<g >
+<title>Thread::call_run (32 samples, 7.69%)</title><rect x="10.0" y="677" width="90.8" height="15.0" fill="rgb(180,180,52)" rx="2" ry="2" />
+<text  x="13.00" y="687.5" >Thread::ca..</text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.handleParsedRequest (294 samples, 70.67%)</title><rect x="245.4" y="661" width="834.0" height="15.0" fill="rgb(90,201,201)" rx="2" ry="2" />
+<text  x="248.43" y="671.5" >one/nio/http/HttpSession.handleParsedRequest</text>
+</g>
+<g >
+<title>Compile::call_generator (1 samples, 0.24%)</title><rect x="83.8" y="421" width="2.8" height="15.0" fill="rgb(209,209,62)" rx="2" ry="2" />
+<text  x="86.75" y="431.5" ></text>
+</g>
+<g >
+<title>Parse::do_one_block (1 samples, 0.24%)</title><rect x="86.6" y="149" width="2.8" height="15.0" fill="rgb(213,213,64)" rx="2" ry="2" />
+<text  x="89.59" y="159.5" ></text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (28 samples, 6.73%)</title><rect x="1096.4" y="501" width="79.4" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="1099.39" y="511.5" >/usr/lib/..</text>
+</g>
+<g >
+<title>zero_blocks (2 samples, 0.48%)</title><rect x="256.8" y="549" width="5.7" height="15.0" fill="rgb(232,97,97)" rx="2" ry="2" />
+<text  x="259.78" y="559.5" ></text>
+</g>
+<g >
+<title>StackWalker::walkVM (1 samples, 0.24%)</title><rect x="211.4" y="517" width="2.8" height="15.0" fill="rgb(189,189,55)" rx="2" ry="2" />
+<text  x="214.39" y="527.5" ></text>
+</g>
+<g >
+<title>java/nio/HeapByteBuffer.put (3 samples, 0.72%)</title><rect x="1085.0" y="581" width="8.6" height="15.0" fill="rgb(76,189,189)" rx="2" ry="2" />
+<text  x="1088.05" y="591.5" ></text>
+</g>
+<g >
+<title>Parse::do_call (2 samples, 0.48%)</title><rect x="83.8" y="517" width="5.6" height="15.0" fill="rgb(225,225,68)" rx="2" ry="2" />
+<text  x="86.75" y="527.5" ></text>
+</g>
+<g >
+<title>Parse::do_all_blocks (1 samples, 0.24%)</title><rect x="86.6" y="357" width="2.8" height="15.0" fill="rgb(175,175,50)" rx="2" ry="2" />
+<text  x="89.59" y="367.5" ></text>
+</g>
+<g >
+<title>java/util/HashMap.get (25 samples, 6.01%)</title><rect x="1008.5" y="613" width="70.9" height="15.0" fill="rgb(75,188,188)" rx="2" ry="2" />
+<text  x="1011.46" y="623.5" >java/uti..</text>
+</g>
+<g >
+<title>BlockListBuilder::set_leaders (1 samples, 0.24%)</title><rect x="89.4" y="469" width="2.9" height="15.0" fill="rgb(197,197,58)" rx="2" ry="2" />
+<text  x="92.42" y="479.5" ></text>
+</g>
+<g >
+<title>Parse::Parse (2 samples, 0.48%)</title><rect x="83.8" y="565" width="5.6" height="15.0" fill="rgb(184,184,53)" rx="2" ry="2" />
+<text  x="86.75" y="575.5" ></text>
+</g>
+<g >
+<title>Parse::do_one_block (2 samples, 0.48%)</title><rect x="83.8" y="533" width="5.6" height="15.0" fill="rgb(213,213,64)" rx="2" ry="2" />
+<text  x="86.75" y="543.5" ></text>
+</g>
+<g >
+<title>MethodLiveness::init_basic_blocks (1 samples, 0.24%)</title><rect x="89.4" y="421" width="2.9" height="15.0" fill="rgb(182,182,52)" rx="2" ry="2" />
+<text  x="92.42" y="431.5" ></text>
+</g>
+<g >
+<title>PhaseIFG::effective_degree (1 samples, 0.24%)</title><rect x="52.5" y="533" width="2.9" height="15.0" fill="rgb(222,222,67)" rx="2" ry="2" />
+<text  x="55.55" y="543.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/EPoll.wait (16 samples, 3.85%)</title><rect x="168.8" y="645" width="45.4" height="15.0" fill="rgb(96,242,96)" rx="2" ry="2" />
+<text  x="171.85" y="655.5" >sun/..</text>
+</g>
+<g >
+<title>one/nio/net/JavaSelector.iteratorFor (1 samples, 0.24%)</title><rect x="123.5" y="693" width="2.8" height="15.0" fill="rgb(104,214,214)" rx="2" ry="2" />
+<text  x="126.46" y="703.5" ></text>
+</g>
+<g >
+<title>GraphBuilder::try_inline_full (1 samples, 0.24%)</title><rect x="92.3" y="421" width="2.8" height="15.0" fill="rgb(193,193,56)" rx="2" ry="2" />
+<text  x="95.26" y="431.5" ></text>
+</g>
+<g >
+<title>java/lang/String.isLatin1 (2 samples, 0.48%)</title><rect x="268.1" y="517" width="5.7" height="15.0" fill="rgb(54,168,168)" rx="2" ry="2" />
+<text  x="271.12" y="527.5" ></text>
+</g>
+<g >
+<title>PhaseChaitin::remove_bound_register_from_interfering_live_ranges (1 samples, 0.24%)</title><rect x="44.0" y="533" width="2.9" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="47.04" y="543.5" ></text>
+</g>
+<g >
+<title>ciMethod::get_flow_analysis (1 samples, 0.24%)</title><rect x="83.8" y="389" width="2.8" height="15.0" fill="rgb(189,189,55)" rx="2" ry="2" />
+<text  x="86.75" y="399.5" ></text>
+</g>
+<g >
+<title>jdk/internal/misc/Unsafe.getLongUnaligned (4 samples, 0.96%)</title><rect x="997.1" y="405" width="11.4" height="15.0" fill="rgb(101,212,212)" rx="2" ry="2" />
+<text  x="1000.12" y="415.5" ></text>
+</g>
+<g >
+<title>Compile::disconnect_useless_nodes (1 samples, 0.24%)</title><rect x="75.2" y="549" width="2.9" height="15.0" fill="rgb(212,212,63)" rx="2" ry="2" />
+<text  x="78.24" y="559.5" ></text>
+</g>
+<g >
+<title>ciExceptionHandlerStream::count (1 samples, 0.24%)</title><rect x="83.8" y="293" width="2.8" height="15.0" fill="rgb(216,216,64)" rx="2" ry="2" />
+<text  x="86.75" y="303.5" ></text>
+</g>
+<g >
+<title>Matcher::Label_Root (1 samples, 0.24%)</title><rect x="21.3" y="517" width="2.9" height="15.0" fill="rgb(183,183,53)" rx="2" ry="2" />
+<text  x="24.35" y="527.5" ></text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (201 samples, 48.32%)</title><rect x="276.6" y="389" width="570.2" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="279.63" y="399.5" >/usr/lib/aarch64-linux-gnu/libc.so.6</text>
+</g>
+<g >
+<title>GraphBuilder::iterate_bytecodes_for_block (1 samples, 0.24%)</title><rect x="92.3" y="469" width="2.8" height="15.0" fill="rgb(183,183,53)" rx="2" ry="2" />
+<text  x="95.26" y="479.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl.getAtIndex (1 samples, 0.24%)</title><rect x="994.3" y="501" width="2.8" height="15.0" fill="rgb(75,188,188)" rx="2" ry="2" />
+<text  x="997.28" y="511.5" ></text>
+</g>
+<g >
+<title>ru/vk/itmo/test/reference/dao/SSTable.get (53 samples, 12.74%)</title><rect x="858.1" y="549" width="150.4" height="15.0" fill="rgb(106,217,217)" rx="2" ry="2" />
+<text  x="861.12" y="559.5" >ru/vk/itmo/test/ref..</text>
+</g>
+<g >
+<title>Java_sun_nio_ch_SocketDispatcher_read0 (30 samples, 7.21%)</title><rect x="1093.6" y="533" width="85.1" height="15.0" fill="rgb(202,54,54)" rx="2" ry="2" />
+<text  x="1096.56" y="543.5" >Java_sun_n..</text>
+</g>
+<g >
+<title>PhaseIdealLoop::split_if_with_blocks (1 samples, 0.24%)</title><rect x="63.9" y="533" width="2.8" height="15.0" fill="rgb(225,225,68)" rx="2" ry="2" />
+<text  x="66.89" y="543.5" ></text>
+</g>
+<g >
+<title>GraphBuilder::GraphBuilder (2 samples, 0.48%)</title><rect x="89.4" y="501" width="5.7" height="15.0" fill="rgb(218,218,65)" rx="2" ry="2" />
+<text  x="92.42" y="511.5" ></text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (32 samples, 7.69%)</title><rect x="10.0" y="709" width="90.8" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="13.00" y="719.5" >/usr/lib/a..</text>
+</g>
+<g >
+<title>Parse::do_all_blocks (1 samples, 0.24%)</title><rect x="86.6" y="165" width="2.8" height="15.0" fill="rgb(175,175,50)" rx="2" ry="2" />
+<text  x="89.59" y="175.5" ></text>
+</g>
+<g >
+<title>ciTypeFlow::do_flow (1 samples, 0.24%)</title><rect x="83.8" y="373" width="2.8" height="15.0" fill="rgb(215,215,64)" rx="2" ry="2" />
+<text  x="86.75" y="383.5" ></text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (10 samples, 2.40%)</title><rect x="177.4" y="565" width="28.3" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="180.36" y="575.5" >/u..</text>
+</g>
+<g >
+<title>Type::hashcons (1 samples, 0.24%)</title><rect x="72.4" y="485" width="2.8" height="15.0" fill="rgb(214,214,64)" rx="2" ry="2" />
+<text  x="75.40" y="495.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketChannelImpl.implRead (35 samples, 8.41%)</title><rect x="1085.0" y="629" width="99.3" height="15.0" fill="rgb(109,219,219)" rx="2" ry="2" />
+<text  x="1088.05" y="639.5" >sun/nio/ch/S..</text>
+</g>
+<g >
+<title>LinearScan::do_linear_scan (1 samples, 0.24%)</title><rect x="97.9" y="533" width="2.9" height="15.0" fill="rgb(217,217,65)" rx="2" ry="2" />
+<text  x="100.93" y="543.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SelectorImpl.select (21 samples, 5.05%)</title><rect x="168.8" y="693" width="59.6" height="15.0" fill="rgb(87,199,199)" rx="2" ry="2" />
+<text  x="171.85" y="703.5" >sun/ni..</text>
+</g>
+<g >
+<title>sun/nio/ch/Util$BufferCache.get (2 samples, 0.48%)</title><rect x="1178.7" y="565" width="5.6" height="15.0" fill="rgb(58,172,172)" rx="2" ry="2" />
+<text  x="1181.65" y="575.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketDispatcher.read0 (30 samples, 7.21%)</title><rect x="1093.6" y="549" width="85.1" height="15.0" fill="rgb(73,221,73)" rx="2" ry="2" />
+<text  x="1096.56" y="559.5" >sun/nio/ch..</text>
+</g>
+<g >
+<title>branchNode::ideal_Opcode (1 samples, 0.24%)</title><rect x="49.7" y="533" width="2.8" height="15.0" fill="rgb(195,195,57)" rx="2" ry="2" />
+<text  x="52.71" y="543.5" ></text>
+</g>
+<g >
+<title>__clock_gettime (1 samples, 0.24%)</title><rect x="12.8" y="565" width="2.9" height="15.0" fill="rgb(234,99,99)" rx="2" ry="2" />
+<text  x="15.84" y="575.5" ></text>
+</g>
+<g >
+<title>InitializeNode::can_capture_store (1 samples, 0.24%)</title><rect x="69.6" y="501" width="2.8" height="15.0" fill="rgb(199,199,59)" rx="2" ry="2" />
+<text  x="72.57" y="511.5" ></text>
+</g>
+<g >
+<title>one/nio/http/Response.toBytes (7 samples, 1.68%)</title><rect x="253.9" y="581" width="19.9" height="15.0" fill="rgb(101,247,101)" rx="2" ry="2" />
+<text  x="256.94" y="591.5" ></text>
+</g>
+<g >
+<title>ciMethod::ensure_method_data (1 samples, 0.24%)</title><rect x="92.3" y="405" width="2.8" height="15.0" fill="rgb(218,218,65)" rx="2" ry="2" />
+<text  x="95.26" y="415.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/EPollSelectorImpl.processEvents (4 samples, 0.96%)</title><rect x="214.2" y="645" width="11.4" height="15.0" fill="rgb(77,189,189)" rx="2" ry="2" />
+<text  x="217.23" y="655.5" ></text>
+</g>
+<g >
+<title>ru/vk/itmo/test/solution/HttpServerImpl.get (54 samples, 12.98%)</title><rect x="855.3" y="613" width="153.2" height="15.0" fill="rgb(83,195,195)" rx="2" ry="2" />
+<text  x="858.29" y="623.5" >ru/vk/itmo/test/sol..</text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (198 samples, 47.60%)</title><rect x="282.3" y="357" width="561.6" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="285.31" y="367.5" >/usr/lib/aarch64-linux-gnu/libc.so.6</text>
+</g>
+<g >
+<title>sun/nio/ch/SocketChannelImpl.read (35 samples, 8.41%)</title><rect x="1085.0" y="645" width="99.3" height="15.0" fill="rgb(106,216,216)" rx="2" ry="2" />
+<text  x="1088.05" y="655.5" >sun/nio/ch/S..</text>
+</g>
+<g >
+<title>one/nio/http/HttpServer.handleRequest (294 samples, 70.67%)</title><rect x="245.4" y="645" width="834.0" height="15.0" fill="rgb(52,202,52)" rx="2" ry="2" />
+<text  x="248.43" y="655.5" >one/nio/http/HttpServer.handleRequest</text>
+</g>
+<g >
+<title>jdk/internal/foreign/SegmentBulkOperations.mismatch (29 samples, 6.97%)</title><rect x="912.0" y="469" width="82.3" height="15.0" fill="rgb(63,177,177)" rx="2" ry="2" />
+<text  x="915.02" y="479.5" >jdk/inter..</text>
+</g>
+<g >
+<title>sun/nio/ch/SocketChannelImpl.write (202 samples, 48.56%)</title><rect x="273.8" y="517" width="573.0" height="15.0" fill="rgb(77,190,190)" rx="2" ry="2" />
+<text  x="276.80" y="527.5" >sun/nio/ch/SocketChannelImpl.write</text>
+</g>
+<g >
+<title>ParseGenerator::generate (1 samples, 0.24%)</title><rect x="86.6" y="293" width="2.8" height="15.0" fill="rgb(228,228,69)" rx="2" ry="2" />
+<text  x="89.59" y="303.5" ></text>
+</g>
+<g >
+<title>Unsafe_AllocateInstance (1 samples, 0.24%)</title><rect x="1082.2" y="533" width="2.8" height="15.0" fill="rgb(200,50,50)" rx="2" ry="2" />
+<text  x="1085.21" y="543.5" ></text>
+</g>
+<g >
+<title>PhaseOutput::Process_OopMap_Node (1 samples, 0.24%)</title><rect x="61.1" y="533" width="2.8" height="15.0" fill="rgb(187,187,54)" rx="2" ry="2" />
+<text  x="64.06" y="543.5" ></text>
+</g>
+<g >
+<title>Compilation::emit_code_body (1 samples, 0.24%)</title><rect x="95.1" y="549" width="2.8" height="15.0" fill="rgb(207,207,61)" rx="2" ry="2" />
+<text  x="98.10" y="559.5" ></text>
+</g>
+<g >
+<title>PhaseIdealLoop::split_if_with_blocks_post (1 samples, 0.24%)</title><rect x="63.9" y="517" width="2.8" height="15.0" fill="rgb(229,229,69)" rx="2" ry="2" />
+<text  x="66.89" y="527.5" ></text>
+</g>
+<g >
+<title>Parse::do_one_block (2 samples, 0.48%)</title><rect x="83.8" y="453" width="5.6" height="15.0" fill="rgb(213,213,64)" rx="2" ry="2" />
+<text  x="86.75" y="463.5" ></text>
+</g>
+<g >
+<title>java/nio/ByteBuffer.putBuffer (3 samples, 0.72%)</title><rect x="1085.0" y="549" width="8.6" height="15.0" fill="rgb(51,166,166)" rx="2" ry="2" />
+<text  x="1088.05" y="559.5" ></text>
+</g>
+<g >
+<title>__kernel_rt_sigreturn (1 samples, 0.24%)</title><rect x="211.4" y="565" width="2.8" height="15.0" fill="rgb(254,129,129)" rx="2" ry="2" />
+<text  x="214.39" y="575.5" ></text>
+</g>
+<g >
+<title>ciMethod::inline_instructions_size (1 samples, 0.24%)</title><rect x="86.6" y="37" width="2.8" height="15.0" fill="rgb(207,207,61)" rx="2" ry="2" />
+<text  x="89.59" y="47.5" ></text>
+</g>
+<g >
+<title>PhaseCFG::schedule_early (1 samples, 0.24%)</title><rect x="24.2" y="533" width="2.8" height="15.0" fill="rgb(216,216,65)" rx="2" ry="2" />
+<text  x="27.18" y="543.5" ></text>
+</g>
+<g >
+<title>one/nio/net/Session.process (339 samples, 81.49%)</title><rect x="228.4" y="709" width="961.6" height="15.0" fill="rgb(86,233,86)" rx="2" ry="2" />
+<text  x="231.41" y="719.5" >one/nio/net/Session.process</text>
+</g>
+<g >
+<title>sun/nio/ch/SocketDispatcher.write (202 samples, 48.56%)</title><rect x="273.8" y="437" width="573.0" height="15.0" fill="rgb(64,178,178)" rx="2" ry="2" />
+<text  x="276.80" y="447.5" >sun/nio/ch/SocketDispatcher.write</text>
+</g>
+<g >
+<title>one/nio/net/Session$ArrayQueueItem.write (202 samples, 48.56%)</title><rect x="273.8" y="549" width="573.0" height="15.0" fill="rgb(56,170,170)" rx="2" ry="2" />
+<text  x="276.80" y="559.5" >one/nio/net/Session$ArrayQueueItem.write</text>
+</g>
+<g >
+<title>InitializeNode::detect_init_independence (1 samples, 0.24%)</title><rect x="69.6" y="485" width="2.8" height="15.0" fill="rgb(175,175,50)" rx="2" ry="2" />
+<text  x="72.57" y="495.5" ></text>
+</g>
+<g >
+<title>TypeAryPtr::hash (1 samples, 0.24%)</title><rect x="66.7" y="421" width="2.9" height="15.0" fill="rgb(180,180,52)" rx="2" ry="2" />
+<text  x="69.73" y="431.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl.toArray (1 samples, 0.24%)</title><rect x="855.3" y="597" width="2.8" height="15.0" fill="rgb(105,215,215)" rx="2" ry="2" />
+<text  x="858.29" y="607.5" ></text>
+</g>
+<g >
+<title>java/lang/String.indexOf (1 samples, 0.24%)</title><rect x="852.5" y="565" width="2.8" height="15.0" fill="rgb(68,181,181)" rx="2" ry="2" />
+<text  x="855.45" y="575.5" ></text>
+</g>
+<g >
+<title>GraphBuilder::try_inline (1 samples, 0.24%)</title><rect x="92.3" y="437" width="2.8" height="15.0" fill="rgb(219,219,66)" rx="2" ry="2" />
+<text  x="95.26" y="447.5" ></text>
+</g>
+<g >
+<title>java/util/HashMap.hash (1 samples, 0.24%)</title><rect x="1076.5" y="581" width="2.9" height="15.0" fill="rgb(80,192,192)" rx="2" ry="2" />
+<text  x="1079.54" y="591.5" ></text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.sendResponse (212 samples, 50.96%)</title><rect x="251.1" y="613" width="601.4" height="15.0" fill="rgb(108,218,218)" rx="2" ry="2" />
+<text  x="254.11" y="623.5" >one/nio/http/HttpSession.sendResponse</text>
+</g>
+<g >
+<title>PhaseLive::compute (2 samples, 0.48%)</title><rect x="55.4" y="549" width="5.7" height="15.0" fill="rgb(200,200,59)" rx="2" ry="2" />
+<text  x="58.38" y="559.5" ></text>
+</g>
+<g >
+<title>Parse::Parse (2 samples, 0.48%)</title><rect x="83.8" y="485" width="5.6" height="15.0" fill="rgb(184,184,53)" rx="2" ry="2" />
+<text  x="86.75" y="495.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketDispatcher.read (30 samples, 7.21%)</title><rect x="1093.6" y="565" width="85.1" height="15.0" fill="rgb(93,204,204)" rx="2" ry="2" />
+<text  x="1096.56" y="575.5" >sun/nio/ch..</text>
+</g>
+<g >
+<title>LIR_Assembler::emit_op1 (1 samples, 0.24%)</title><rect x="95.1" y="501" width="2.8" height="15.0" fill="rgb(193,193,56)" rx="2" ry="2" />
+<text  x="98.10" y="511.5" ></text>
+</g>
+<g >
+<title>TypeAryPtr::add_offset (1 samples, 0.24%)</title><rect x="66.7" y="469" width="2.9" height="15.0" fill="rgb(182,182,52)" rx="2" ry="2" />
+<text  x="69.73" y="479.5" ></text>
+</g>
+<g >
+<title>CompileBroker::compiler_thread_loop (30 samples, 7.21%)</title><rect x="15.7" y="645" width="85.1" height="15.0" fill="rgb(206,206,61)" rx="2" ry="2" />
+<text  x="18.67" y="655.5" >CompileBro..</text>
+</g>
+<g >
+<title>jdk/internal/misc/Unsafe.copyMemory (3 samples, 0.72%)</title><rect x="1085.0" y="501" width="8.6" height="15.0" fill="rgb(85,197,197)" rx="2" ry="2" />
+<text  x="1088.05" y="511.5" ></text>
+</g>
+<g >
+<title>BlockListBuilder::BlockListBuilder (1 samples, 0.24%)</title><rect x="89.4" y="485" width="2.9" height="15.0" fill="rgb(182,182,52)" rx="2" ry="2" />
+<text  x="92.42" y="495.5" ></text>
+</g>
+<g >
+<title>thread_native_entry (32 samples, 7.69%)</title><rect x="10.0" y="693" width="90.8" height="15.0" fill="rgb(242,111,111)" rx="2" ry="2" />
+<text  x="13.00" y="703.5" >thread_nat..</text>
+</g>
+<g >
+<title>Parse::do_all_blocks (1 samples, 0.24%)</title><rect x="86.6" y="261" width="2.8" height="15.0" fill="rgb(175,175,50)" rx="2" ry="2" />
+<text  x="89.59" y="271.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl$$Lambda.0x00003f80010a7f68.apply (1 samples, 0.24%)</title><rect x="855.3" y="565" width="2.8" height="15.0" fill="rgb(106,216,216)" rx="2" ry="2" />
+<text  x="858.29" y="575.5" ></text>
+</g>
+<g >
+<title>PredictedCallGenerator::generate (1 samples, 0.24%)</title><rect x="86.6" y="421" width="2.8" height="15.0" fill="rgb(176,176,50)" rx="2" ry="2" />
+<text  x="89.59" y="431.5" ></text>
+</g>
+<g >
+<title>LinearScanWalker::alloc_free_reg (1 samples, 0.24%)</title><rect x="97.9" y="485" width="2.9" height="15.0" fill="rgb(201,201,59)" rx="2" ry="2" />
+<text  x="100.93" y="495.5" ></text>
+</g>
+<g >
+<title>java/lang/invoke/LambdaForm$DMH.0x00003f80010cb000.newInvokeSpecial (1 samples, 0.24%)</title><rect x="1082.2" y="581" width="2.8" height="15.0" fill="rgb(77,189,189)" rx="2" ry="2" />
+<text  x="1085.21" y="591.5" ></text>
+</g>
+<g >
+<title>PhaseOutput::fill_buffer (1 samples, 0.24%)</title><rect x="61.1" y="549" width="2.8" height="15.0" fill="rgb(188,188,55)" rx="2" ry="2" />
+<text  x="64.06" y="559.5" ></text>
+</g>
+<g >
+<title>jdk/internal/misc/Unsafe.allocateInstance (1 samples, 0.24%)</title><rect x="1082.2" y="549" width="2.8" height="15.0" fill="rgb(66,215,66)" rx="2" ry="2" />
+<text  x="1085.21" y="559.5" ></text>
+</g>
+<g >
+<title>__clock_gettime (2 samples, 0.48%)</title><rect x="846.8" y="533" width="5.7" height="15.0" fill="rgb(234,99,99)" rx="2" ry="2" />
+<text  x="849.78" y="543.5" ></text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (32 samples, 7.69%)</title><rect x="10.0" y="725" width="90.8" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="13.00" y="735.5" >/usr/lib/a..</text>
+</g>
+<g >
+<title>ru/vk/itmo/test/reference/dao/SSTable.getLength (4 samples, 0.96%)</title><rect x="997.1" y="517" width="11.4" height="15.0" fill="rgb(58,172,172)" rx="2" ry="2" />
+<text  x="1000.12" y="527.5" ></text>
+</g>
+<g >
+<title>WallClock::signalHandler (1 samples, 0.24%)</title><rect x="100.8" y="709" width="2.8" height="15.0" fill="rgb(219,219,66)" rx="2" ry="2" />
+<text  x="103.77" y="719.5" ></text>
+</g>
+<g >
+<title>StoreNode::Ideal (1 samples, 0.24%)</title><rect x="69.6" y="517" width="2.8" height="15.0" fill="rgb(179,179,51)" rx="2" ry="2" />
+<text  x="72.57" y="527.5" ></text>
+</g>
+<g >
+<title>Matcher::xform (3 samples, 0.72%)</title><rect x="15.7" y="549" width="8.5" height="15.0" fill="rgb(223,223,67)" rx="2" ry="2" />
+<text  x="18.67" y="559.5" ></text>
+</g>
+<g >
+<title>jdk/internal/misc/ScopedMemoryAccess.copyMemoryInternal (3 samples, 0.72%)</title><rect x="1085.0" y="517" width="8.6" height="15.0" fill="rgb(78,191,191)" rx="2" ry="2" />
+<text  x="1088.05" y="527.5" ></text>
+</g>
+<g >
+<title>one/nio/net/Session.write (204 samples, 49.04%)</title><rect x="273.8" y="565" width="578.7" height="15.0" fill="rgb(57,171,171)" rx="2" ry="2" />
+<text  x="276.80" y="575.5" >one/nio/net/Session.write</text>
+</g>
+<g >
+<title>Parse::do_one_block (1 samples, 0.24%)</title><rect x="86.6" y="245" width="2.8" height="15.0" fill="rgb(213,213,64)" rx="2" ry="2" />
+<text  x="89.59" y="255.5" ></text>
+</g>
+<g >
+<title>LinearScanWalker::free_collect_inactive_fixed (1 samples, 0.24%)</title><rect x="97.9" y="469" width="2.9" height="15.0" fill="rgb(221,221,66)" rx="2" ry="2" />
+<text  x="100.93" y="479.5" ></text>
+</g>
+<g >
+<title>IR::IR (2 samples, 0.48%)</title><rect x="89.4" y="533" width="5.7" height="15.0" fill="rgb(182,182,52)" rx="2" ry="2" />
+<text  x="92.42" y="543.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/IOUtil.writeFromNativeBuffer (202 samples, 48.56%)</title><rect x="273.8" y="453" width="573.0" height="15.0" fill="rgb(86,198,198)" rx="2" ry="2" />
+<text  x="276.80" y="463.5" >sun/nio/ch/IOUtil.writeFromNativeBuffer</text>
+</g>
+<g >
+<title>PhaseIdealLoop::optimize (1 samples, 0.24%)</title><rect x="69.6" y="565" width="2.8" height="15.0" fill="rgb(191,191,55)" rx="2" ry="2" />
+<text  x="72.57" y="575.5" ></text>
+</g>
+<g >
+<title>one/nio/util/Utf8.read_[1] (1 samples, 0.24%)</title><rect x="1082.2" y="629" width="2.8" height="15.0" fill="rgb(237,104,104)" rx="2" ry="2" />
+<text  x="1085.21" y="639.5" ></text>
+</g>
+<g >
+<title>PhaseIterGVN::optimize (1 samples, 0.24%)</title><rect x="66.7" y="549" width="2.9" height="15.0" fill="rgb(207,207,61)" rx="2" ry="2" />
+<text  x="69.73" y="559.5" ></text>
+</g>
+<g >
+<title>java/lang/foreign/MemorySegment.mismatch (30 samples, 7.21%)</title><rect x="909.2" y="501" width="85.1" height="15.0" fill="rgb(78,191,191)" rx="2" ry="2" />
+<text  x="912.18" y="511.5" >java/lang/..</text>
+</g>
+<g >
+<title>PhaseChaitin::Register_Allocate (8 samples, 1.92%)</title><rect x="38.4" y="565" width="22.7" height="15.0" fill="rgb(208,208,62)" rx="2" ry="2" />
+<text  x="41.37" y="575.5" >P..</text>
+</g>
+<g >
+<title>ParseGenerator::generate (2 samples, 0.48%)</title><rect x="83.8" y="581" width="5.6" height="15.0" fill="rgb(228,228,69)" rx="2" ry="2" />
+<text  x="86.75" y="591.5" ></text>
+</g>
+<g >
+<title>InstanceKlass::allocate_instance (1 samples, 0.24%)</title><rect x="1082.2" y="517" width="2.8" height="15.0" fill="rgb(208,208,62)" rx="2" ry="2" />
+<text  x="1085.21" y="527.5" ></text>
+</g>
+<g >
+<title>MethodLiveness::compute_liveness (1 samples, 0.24%)</title><rect x="89.4" y="437" width="2.9" height="15.0" fill="rgb(227,227,68)" rx="2" ry="2" />
+<text  x="92.42" y="447.5" ></text>
+</g>
+<g >
+<title>LIR_Assembler::emit_code (1 samples, 0.24%)</title><rect x="95.1" y="533" width="2.8" height="15.0" fill="rgb(195,195,57)" rx="2" ry="2" />
+<text  x="98.10" y="543.5" ></text>
+</g>
+<g >
+<title>AddPNode::bottom_type (1 samples, 0.24%)</title><rect x="66.7" y="485" width="2.9" height="15.0" fill="rgb(197,197,58)" rx="2" ry="2" />
+<text  x="69.73" y="495.5" ></text>
+</g>
+<g >
+<title>java/lang/invoke/LambdaForm$MH.0x00003f80010c1400.invokeExact_MT (1 samples, 0.24%)</title><rect x="1082.2" y="597" width="2.8" height="15.0" fill="rgb(100,210,210)" rx="2" ry="2" />
+<text  x="1085.21" y="607.5" ></text>
+</g>
+<g >
+<title>PhaseChaitin::post_allocate_copy_removal (1 samples, 0.24%)</title><rect x="46.9" y="549" width="2.8" height="15.0" fill="rgb(187,187,54)" rx="2" ry="2" />
+<text  x="49.88" y="559.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/Util.getTemporaryDirectBuffer (2 samples, 0.48%)</title><rect x="1178.7" y="581" width="5.6" height="15.0" fill="rgb(106,216,216)" rx="2" ry="2" />
+<text  x="1181.65" y="591.5" ></text>
+</g>
+<g >
+<title>Parse::do_call (1 samples, 0.24%)</title><rect x="86.6" y="325" width="2.8" height="15.0" fill="rgb(225,225,68)" rx="2" ry="2" />
+<text  x="89.59" y="335.5" ></text>
+</g>
+<g >
+<title>ParseGenerator::generate (2 samples, 0.48%)</title><rect x="83.8" y="501" width="5.6" height="15.0" fill="rgb(228,228,69)" rx="2" ry="2" />
+<text  x="86.75" y="511.5" ></text>
+</g>
+<g >
+<title>ciTypeFlow::flow_block (1 samples, 0.24%)</title><rect x="83.8" y="325" width="2.8" height="15.0" fill="rgb(198,198,58)" rx="2" ry="2" />
+<text  x="86.75" y="335.5" ></text>
+</g>
+<g >
+<title>ru/vk/itmo/test/reference/dao/TableSet.get (53 samples, 12.74%)</title><rect x="858.1" y="565" width="150.4" height="15.0" fill="rgb(88,199,199)" rx="2" ry="2" />
+<text  x="861.12" y="575.5" >ru/vk/itmo/test/ref..</text>
+</g>
+<g >
+<title>os::javaTimeMillis (2 samples, 0.48%)</title><rect x="846.8" y="549" width="5.7" height="15.0" fill="rgb(207,207,61)" rx="2" ry="2" />
+<text  x="849.78" y="559.5" ></text>
+</g>
+<g >
+<title>Compile::Compile (26 samples, 6.25%)</title><rect x="15.7" y="597" width="73.7" height="15.0" fill="rgb(227,227,68)" rx="2" ry="2" />
+<text  x="18.67" y="607.5" >Compile:..</text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.processRead (333 samples, 80.05%)</title><rect x="239.8" y="693" width="944.5" height="15.0" fill="rgb(65,179,179)" rx="2" ry="2" />
+<text  x="242.76" y="703.5" >one/nio/http/HttpSession.processRead</text>
+</g>
+<g >
+<title>PredictedCallGenerator::generate (1 samples, 0.24%)</title><rect x="86.6" y="309" width="2.8" height="15.0" fill="rgb(176,176,50)" rx="2" ry="2" />
+<text  x="89.59" y="319.5" ></text>
+</g>
+<g >
+<title>__kernel_clock_gettime (1 samples, 0.24%)</title><rect x="1184.3" y="661" width="2.9" height="15.0" fill="rgb(229,92,92)" rx="2" ry="2" />
+<text  x="1187.33" y="671.5" ></text>
+</g>
+<g >
+<title>ru/vk/itmo/test/reference/dao/ReferenceDao.get (53 samples, 12.74%)</title><rect x="858.1" y="597" width="150.4" height="15.0" fill="rgb(55,169,169)" rx="2" ry="2" />
+<text  x="861.12" y="607.5" >ru/vk/itmo/test/ref..</text>
+</g>
+<g >
+<title>PhaseLive::add_liveout (1 samples, 0.24%)</title><rect x="58.2" y="533" width="2.9" height="15.0" fill="rgb(196,196,57)" rx="2" ry="2" />
+<text  x="61.22" y="543.5" ></text>
+</g>
+<g >
+<title>os::javaTimeNanos (15 samples, 3.61%)</title><rect x="126.3" y="693" width="42.5" height="15.0" fill="rgb(197,197,58)" rx="2" ry="2" />
+<text  x="129.30" y="703.5" >os::..</text>
+</g>
+<g >
+<title>PhaseChaitin::build_ifg_physical (2 samples, 0.48%)</title><rect x="41.2" y="549" width="5.7" height="15.0" fill="rgb(227,227,69)" rx="2" ry="2" />
+<text  x="44.20" y="559.5" ></text>
+</g>
+<g >
+<title>jint_disjoint_arraycopy (1 samples, 0.24%)</title><rect x="1087.9" y="485" width="2.8" height="15.0" fill="rgb(234,100,100)" rx="2" ry="2" />
+<text  x="1090.88" y="495.5" ></text>
+</g>
+<g >
+<title>Dict::Insert (1 samples, 0.24%)</title><rect x="72.4" y="469" width="2.8" height="15.0" fill="rgb(218,218,65)" rx="2" ry="2" />
+<text  x="75.40" y="479.5" ></text>
+</g>
+<g >
+<title>IRScope::IRScope (2 samples, 0.48%)</title><rect x="89.4" y="517" width="5.7" height="15.0" fill="rgb(196,196,57)" rx="2" ry="2" />
+<text  x="92.42" y="527.5" ></text>
+</g>
+<g >
+<title>__read (1 samples, 0.24%)</title><rect x="1175.8" y="517" width="2.9" height="15.0" fill="rgb(221,81,81)" rx="2" ry="2" />
+<text  x="1178.82" y="527.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketChannelImpl.implWrite (202 samples, 48.56%)</title><rect x="273.8" y="501" width="573.0" height="15.0" fill="rgb(81,193,193)" rx="2" ry="2" />
+<text  x="276.80" y="511.5" >sun/nio/ch/SocketChannelImpl.implWrite</text>
+</g>
+<g >
+<title>one/nio/net/JavaSelector.isOpen (1 samples, 0.24%)</title><rect x="117.8" y="709" width="2.8" height="15.0" fill="rgb(76,224,76)" rx="2" ry="2" />
+<text  x="120.79" y="719.5" ></text>
+</g>
+<g >
+<title>one/nio/net/JavaSocket.write (202 samples, 48.56%)</title><rect x="273.8" y="533" width="573.0" height="15.0" fill="rgb(58,172,172)" rx="2" ry="2" />
+<text  x="276.80" y="543.5" >one/nio/net/JavaSocket.write</text>
+</g>
+<g >
+<title>jdk/internal/util/ArraysSupport.hashCodeOfUnsigned (1 samples, 0.24%)</title><rect x="1076.5" y="533" width="2.9" height="15.0" fill="rgb(89,201,201)" rx="2" ry="2" />
+<text  x="1079.54" y="543.5" ></text>
+</g>
+<g >
+<title>LoadNode::is_instance_field_load_with_local_phi (1 samples, 0.24%)</title><rect x="66.7" y="501" width="2.9" height="15.0" fill="rgb(180,180,51)" rx="2" ry="2" />
+<text  x="69.73" y="511.5" ></text>
+</g>
+<g >
+<title>InlineTree::ok_to_inline (1 samples, 0.24%)</title><rect x="83.8" y="405" width="2.8" height="15.0" fill="rgb(201,201,59)" rx="2" ry="2" />
+<text  x="86.75" y="415.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/IOUtil.write (202 samples, 48.56%)</title><rect x="273.8" y="469" width="573.0" height="15.0" fill="rgb(52,167,167)" rx="2" ry="2" />
+<text  x="276.80" y="479.5" >sun/nio/ch/IOUtil.write</text>
+</g>
+<g >
+<title>one/nio/http/Request.&lt;init&gt; (1 samples, 0.24%)</title><rect x="1079.4" y="645" width="2.8" height="15.0" fill="rgb(77,189,189)" rx="2" ry="2" />
+<text  x="1082.38" y="655.5" ></text>
+</g>
+<g >
+<title>Compilation::compile_method (4 samples, 0.96%)</title><rect x="89.4" y="581" width="11.4" height="15.0" fill="rgb(182,182,52)" rx="2" ry="2" />
+<text  x="92.42" y="591.5" ></text>
+</g>
+<g >
+<title>Profiler::recordSample (1 samples, 0.24%)</title><rect x="211.4" y="533" width="2.8" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="214.39" y="543.5" ></text>
+</g>
+<g >
+<title>PhaseCFG::hoist_to_cheaper_block (1 samples, 0.24%)</title><rect x="27.0" y="517" width="2.9" height="15.0" fill="rgb(182,182,52)" rx="2" ry="2" />
+<text  x="30.02" y="527.5" ></text>
+</g>
+<g >
+<title>PhaseIterGVN::optimize (1 samples, 0.24%)</title><rect x="72.4" y="565" width="2.8" height="15.0" fill="rgb(207,207,61)" rx="2" ry="2" />
+<text  x="75.40" y="575.5" ></text>
+</g>
+<g >
+<title>ru/vk/itmo/test/reference/dao/MemorySegmentComparator.compare (31 samples, 7.45%)</title><rect x="909.2" y="517" width="87.9" height="15.0" fill="rgb(61,175,175)" rx="2" ry="2" />
+<text  x="912.18" y="527.5" >ru/vk/itmo..</text>
+</g>
+<g >
+<title>PhaseOutput::Output (1 samples, 0.24%)</title><rect x="61.1" y="565" width="2.8" height="15.0" fill="rgb(186,186,54)" rx="2" ry="2" />
+<text  x="64.06" y="575.5" ></text>
+</g>
+<g >
+<title>GraphBuilder::iterate_all_blocks (1 samples, 0.24%)</title><rect x="92.3" y="485" width="2.8" height="15.0" fill="rgb(211,211,63)" rx="2" ry="2" />
+<text  x="95.26" y="495.5" ></text>
+</g>
+<g >
+<title>WallClock::signalHandler (1 samples, 0.24%)</title><rect x="843.9" y="357" width="2.9" height="15.0" fill="rgb(219,219,66)" rx="2" ry="2" />
+<text  x="846.94" y="367.5" ></text>
+</g>
+<g >
+<title>__kernel_clock_gettime (7 samples, 1.68%)</title><rect x="143.3" y="661" width="19.9" height="15.0" fill="rgb(229,92,92)" rx="2" ry="2" />
+<text  x="146.32" y="671.5" ></text>
+</g>
+<g >
+<title>Node::dominates (1 samples, 0.24%)</title><rect x="69.6" y="453" width="2.8" height="15.0" fill="rgb(188,188,55)" rx="2" ry="2" />
+<text  x="72.57" y="463.5" ></text>
+</g>
+<g >
+<title>java/nio/ByteBuffer.put (3 samples, 0.72%)</title><rect x="1085.0" y="565" width="8.6" height="15.0" fill="rgb(98,209,209)" rx="2" ry="2" />
+<text  x="1088.05" y="575.5" ></text>
+</g>
+<g >
+<title>DebugInformationRecorder::find_sharable_decode_offset (1 samples, 0.24%)</title><rect x="61.1" y="485" width="2.8" height="15.0" fill="rgb(194,194,56)" rx="2" ry="2" />
+<text  x="64.06" y="495.5" ></text>
+</g>
+<g >
+<title>LinearScan::allocate_registers (1 samples, 0.24%)</title><rect x="97.9" y="517" width="2.9" height="15.0" fill="rgb(201,201,59)" rx="2" ry="2" />
+<text  x="100.93" y="527.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketDispatcher.write0 (201 samples, 48.32%)</title><rect x="276.6" y="421" width="570.2" height="15.0" fill="rgb(104,250,104)" rx="2" ry="2" />
+<text  x="279.63" y="431.5" >sun/nio/ch/SocketDispatcher.write0</text>
+</g>
+<g >
+<title>one/nio/net/Session.write (204 samples, 49.04%)</title><rect x="273.8" y="581" width="578.7" height="15.0" fill="rgb(57,171,171)" rx="2" ry="2" />
+<text  x="276.80" y="591.5" >one/nio/net/Session.write</text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (28 samples, 6.73%)</title><rect x="1096.4" y="517" width="79.4" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="1099.39" y="527.5" >/usr/lib/..</text>
+</g>
+<g >
+<title>Compilation::compile_java_method (4 samples, 0.96%)</title><rect x="89.4" y="565" width="11.4" height="15.0" fill="rgb(222,222,67)" rx="2" ry="2" />
+<text  x="92.42" y="575.5" ></text>
+</g>
+<g >
+<title>java/lang/invoke/DirectMethodHandle.allocateInstance (1 samples, 0.24%)</title><rect x="1082.2" y="565" width="2.8" height="15.0" fill="rgb(73,186,186)" rx="2" ry="2" />
+<text  x="1085.21" y="575.5" ></text>
+</g>
+<g >
+<title>oopDesc::metadata_field (1 samples, 0.24%)</title><rect x="1082.2" y="501" width="2.8" height="15.0" fill="rgb(229,229,69)" rx="2" ry="2" />
+<text  x="1085.21" y="511.5" ></text>
+</g>
+<g >
+<title>WallClock::signalHandler (2 samples, 0.48%)</title><rect x="205.7" y="565" width="5.7" height="15.0" fill="rgb(219,219,66)" rx="2" ry="2" />
+<text  x="208.72" y="575.5" ></text>
+</g>
+<g >
+<title>ParseGenerator::generate (1 samples, 0.24%)</title><rect x="86.6" y="389" width="2.8" height="15.0" fill="rgb(228,228,69)" rx="2" ry="2" />
+<text  x="89.59" y="399.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/SegmentBulkOperations.mismatch (7 samples, 1.68%)</title><rect x="974.4" y="453" width="19.9" height="15.0" fill="rgb(63,177,177)" rx="2" ry="2" />
+<text  x="977.42" y="463.5" ></text>
+</g>
+<g >
+<title>ciTypeFlow::Block::compute_exceptions (1 samples, 0.24%)</title><rect x="83.8" y="309" width="2.8" height="15.0" fill="rgb(216,216,65)" rx="2" ry="2" />
+<text  x="86.75" y="319.5" ></text>
+</g>
+<g >
+<title>InlineTree::try_to_inline (1 samples, 0.24%)</title><rect x="86.6" y="85" width="2.8" height="15.0" fill="rgb(191,191,56)" rx="2" ry="2" />
+<text  x="89.59" y="95.5" ></text>
+</g>
+<g >
+<title>jdk/internal/misc/ScopedMemoryAccess.copyMemory (3 samples, 0.72%)</title><rect x="1085.0" y="533" width="8.6" height="15.0" fill="rgb(85,197,197)" rx="2" ry="2" />
+<text  x="1088.05" y="543.5" ></text>
+</g>
+<g >
+<title>InlineTree::should_not_inline (1 samples, 0.24%)</title><rect x="86.6" y="69" width="2.8" height="15.0" fill="rgb(219,219,66)" rx="2" ry="2" />
+<text  x="89.59" y="79.5" ></text>
+</g>
+<g >
+<title>Node::is_iteratively_computed (1 samples, 0.24%)</title><rect x="29.9" y="517" width="2.8" height="15.0" fill="rgb(217,217,65)" rx="2" ry="2" />
+<text  x="32.86" y="527.5" ></text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.writeResponse (211 samples, 50.72%)</title><rect x="253.9" y="597" width="598.6" height="15.0" fill="rgb(60,209,60)" rx="2" ry="2" />
+<text  x="256.94" y="607.5" >one/nio/http/HttpSession.writeResponse</text>
+</g>
+<g >
+<title>Parse::do_call (1 samples, 0.24%)</title><rect x="86.6" y="229" width="2.8" height="15.0" fill="rgb(225,225,68)" rx="2" ry="2" />
+<text  x="89.59" y="239.5" ></text>
+</g>
+<g >
+<title>PredictedCallGenerator::generate (1 samples, 0.24%)</title><rect x="86.6" y="213" width="2.8" height="15.0" fill="rgb(176,176,50)" rx="2" ry="2" />
+<text  x="89.59" y="223.5" ></text>
+</g>
+<g >
+<title>Compile::optimize_loops (2 samples, 0.48%)</title><rect x="63.9" y="565" width="5.7" height="15.0" fill="rgb(175,175,50)" rx="2" ry="2" />
+<text  x="66.89" y="575.5" ></text>
+</g>
+<g >
+<title>DebugInformationRecorder::dump_object_pool (1 samples, 0.24%)</title><rect x="61.1" y="517" width="2.8" height="15.0" fill="rgb(212,212,63)" rx="2" ry="2" />
+<text  x="64.06" y="527.5" ></text>
+</g>
+<g >
+<title>ciTypeFlow::df_flow_types (1 samples, 0.24%)</title><rect x="83.8" y="341" width="2.8" height="15.0" fill="rgb(209,209,62)" rx="2" ry="2" />
+<text  x="86.75" y="351.5" ></text>
+</g>
+<g >
+<title>G1PrimaryConcurrentRefineThread::track_usage (1 samples, 0.24%)</title><rect x="12.8" y="629" width="2.9" height="15.0" fill="rgb(179,179,51)" rx="2" ry="2" />
+<text  x="15.84" y="639.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/IOUtil.read (35 samples, 8.41%)</title><rect x="1085.0" y="597" width="99.3" height="15.0" fill="rgb(80,193,193)" rx="2" ry="2" />
+<text  x="1088.05" y="607.5" >sun/nio/ch/I..</text>
+</g>
+<g >
+<title>java/lang/String.hashCode (1 samples, 0.24%)</title><rect x="1076.5" y="565" width="2.9" height="15.0" fill="rgb(92,204,204)" rx="2" ry="2" />
+<text  x="1079.54" y="575.5" ></text>
+</g>
+<g >
+<title>PhaseIdealLoop::get_late_ctrl_with_anti_dep (1 samples, 0.24%)</title><rect x="63.9" y="469" width="2.8" height="15.0" fill="rgb(192,192,56)" rx="2" ry="2" />
+<text  x="66.89" y="479.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/IOUtil.read (35 samples, 8.41%)</title><rect x="1085.0" y="613" width="99.3" height="15.0" fill="rgb(80,193,193)" rx="2" ry="2" />
+<text  x="1088.05" y="623.5" >sun/nio/ch/I..</text>
+</g>
+<g >
+<title>Parse::Parse (1 samples, 0.24%)</title><rect x="86.6" y="181" width="2.8" height="15.0" fill="rgb(184,184,53)" rx="2" ry="2" />
+<text  x="89.59" y="191.5" ></text>
+</g>
+<g >
+<title>MemAllocator::allocate (1 samples, 0.24%)</title><rect x="1079.4" y="581" width="2.8" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="1082.38" y="591.5" ></text>
+</g>
+<g >
+<title>java/lang/invoke/VarHandleSegmentAsLongs.get (4 samples, 0.96%)</title><rect x="997.1" y="453" width="11.4" height="15.0" fill="rgb(66,179,179)" rx="2" ry="2" />
+<text  x="1000.12" y="463.5" ></text>
+</g>
+<g >
+<title>PhaseCFG::sched_call (1 samples, 0.24%)</title><rect x="32.7" y="517" width="2.8" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="35.69" y="527.5" ></text>
+</g>
+<g >
+<title>__kernel_clock_gettime (2 samples, 0.48%)</title><rect x="846.8" y="517" width="5.7" height="15.0" fill="rgb(229,92,92)" rx="2" ry="2" />
+<text  x="849.78" y="527.5" ></text>
+</g>
+<g >
+<title>one/nio/http/Request.getRequiredParameter (1 samples, 0.24%)</title><rect x="852.5" y="613" width="2.8" height="15.0" fill="rgb(83,195,195)" rx="2" ry="2" />
+<text  x="855.45" y="623.5" ></text>
+</g>
+<g >
+<title>Parse::do_all_blocks (2 samples, 0.48%)</title><rect x="83.8" y="549" width="5.6" height="15.0" fill="rgb(175,175,50)" rx="2" ry="2" />
+<text  x="86.75" y="559.5" ></text>
+</g>
+<g >
+<title>PhaseChaitin::Split (1 samples, 0.24%)</title><rect x="38.4" y="549" width="2.8" height="15.0" fill="rgb(192,192,56)" rx="2" ry="2" />
+<text  x="41.37" y="559.5" ></text>
+</g>
+<g >
+<title>Compile::Optimize (5 samples, 1.20%)</title><rect x="63.9" y="581" width="14.2" height="15.0" fill="rgb(195,195,57)" rx="2" ry="2" />
+<text  x="66.89" y="591.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl.lambda$toArray$0 (1 samples, 0.24%)</title><rect x="855.3" y="549" width="2.8" height="15.0" fill="rgb(94,205,205)" rx="2" ry="2" />
+<text  x="858.29" y="559.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SelectorImpl.processDeregisterQueue (1 samples, 0.24%)</title><rect x="225.6" y="645" width="2.8" height="15.0" fill="rgb(68,182,182)" rx="2" ry="2" />
+<text  x="228.58" y="655.5" ></text>
+</g>
+<g >
+<title>CompileBroker::invoke_compiler_on_method (30 samples, 7.21%)</title><rect x="15.7" y="629" width="85.1" height="15.0" fill="rgb(200,200,59)" rx="2" ry="2" />
+<text  x="18.67" y="639.5" >CompileBro..</text>
+</g>
+<g >
+<title>G1ConcurrentRefine::adjust_threads_periodically (1 samples, 0.24%)</title><rect x="10.0" y="613" width="2.8" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="13.00" y="623.5" ></text>
+</g>
+<g >
+<title>C2 Runtime new_array (1 samples, 0.24%)</title><rect x="1079.4" y="629" width="2.8" height="15.0" fill="rgb(206,59,59)" rx="2" ry="2" />
+<text  x="1082.38" y="639.5" ></text>
+</g>
+<g >
+<title>PhaseChaitin::skip_copies (1 samples, 0.24%)</title><rect x="46.9" y="533" width="2.8" height="15.0" fill="rgb(227,227,69)" rx="2" ry="2" />
+<text  x="49.88" y="543.5" ></text>
+</g>
+<g >
+<title>java/lang/StringLatin1.hashCode (1 samples, 0.24%)</title><rect x="1076.5" y="549" width="2.9" height="15.0" fill="rgb(65,179,179)" rx="2" ry="2" />
+<text  x="1079.54" y="559.5" ></text>
+</g>
+<g >
+<title>ciReceiverTypeData::translate_receiver_data_from (1 samples, 0.24%)</title><rect x="92.3" y="373" width="2.8" height="15.0" fill="rgb(216,216,64)" rx="2" ry="2" />
+<text  x="95.26" y="383.5" ></text>
+</g>
+</g>
+</svg>

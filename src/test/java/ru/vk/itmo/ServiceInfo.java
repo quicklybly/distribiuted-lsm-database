@@ -67,6 +67,6 @@ public class ServiceInfo {
     }
 
     private HttpRequest.Builder requestForKey(String key) {
-        return request(STR."/v0/entity?id=\{key}");
+        return request("/v0/entity?id=" + key);
     }
 }

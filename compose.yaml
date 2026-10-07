@@ -1,0 +1,38 @@
+services:
+  server:
+    build: .
+    image: hl-server
+    container_name: hl-server
+    ports:
+      - "8080:8080"
+    environment:
+      DATA_DIR: /var/lib/highload
+      FLUSH_THRESHOLD_MB: ${FLUSH_THRESHOLD_MB:-16}
+      JAVA_OPTS: >-
+        -Xms128m
+        -Xmx128m
+        -XX:+AlwaysPreTouch
+        -XX:+PrintFlagsFinal
+        -XX:+ExitOnOutOfMemoryError
+        -XX:+HeapDumpOnOutOfMemoryError
+        -XX:HeapDumpPath=/tmp
+        --enable-native-access=ALL-UNNAMED
+        --sun-misc-unsafe-memory-access=allow
+        -Xlog:gc:stdout
+        -XX:+PerfDisableSharedMem
+        ${GC_OPTS:-}
+    volumes:
+      - data:/var/lib/highload
+    cpus: 1
+    cpuset: 0,1
+    # Keep memswap_limit equal to mem_limit: no swap
+    mem_limit: ${MEM_LIMIT:-256m}
+    memswap_limit: ${MEM_LIMIT:-256m}
+    stop_grace_period: 30s
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - seccomp=unconfined
+
+volumes:
+  data:

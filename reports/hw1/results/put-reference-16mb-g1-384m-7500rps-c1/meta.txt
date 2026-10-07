@@ -1,0 +1,7 @@
+flush_threshold_mb=16
+gc=g1
+mem_limit=384m
+warmup=1m
+sstables_and_size_before=5 230M
+sstables_and_size_after=12 362M
+shutdown: DAO closed in 6525 ms

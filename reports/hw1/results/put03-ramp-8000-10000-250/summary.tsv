@@ -1,0 +1,2 @@
+target_rps	actual_rps	p50	p90	p99	p99.9	max	non2xx
+8000	2334.26	712.00us	1.19ms	1.45ms	2.23ms	2.77ms	0
