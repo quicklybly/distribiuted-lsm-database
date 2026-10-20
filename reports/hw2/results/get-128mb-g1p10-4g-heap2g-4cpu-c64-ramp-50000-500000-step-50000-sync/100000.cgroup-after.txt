@@ -1,0 +1,35 @@
+## memory.events
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+## memory.pressure
+some avg10=0.00 avg60=0.00 avg300=0.00 total=304
+full avg10=0.00 avg60=0.00 avg300=0.00 total=304
+## io.pressure
+some avg10=0.00 avg60=0.00 avg300=0.00 total=0
+full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+## cpu.pressure
+some avg10=1.67 avg60=1.11 avg300=0.37 total=1698826
+full avg10=1.37 avg60=0.95 avg300=0.31 total=1521463
+## cpu.stat
+usage_usec 85165441
+user_usec 30905781
+system_usec 54259659
+nice_usec 0
+nr_periods 923
+nr_throttled 0
+throttled_usec 0
+nr_bursts 0
+burst_usec 0
+## memory.stat
+anon 2319949824
+file 180224
+file_dirty 0
+file_writeback 0
+workingset_refault_file 0
+pgmajfault 0
+## memory.current
+2329141248

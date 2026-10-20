@@ -1,11 +1,12 @@
 package ru.vk.itmo.test.reference.dao;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import ru.vk.itmo.dao.Config;
 import ru.vk.itmo.dao.Dao;
 import ru.vk.itmo.dao.Entry;
 
 import java.io.IOException;
-import java.lang.foreign.Arena;
 import java.lang.foreign.MemorySegment;
 import java.util.Collections;
 import java.util.HashSet;
@@ -14,6 +15,7 @@ import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReadWriteLock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
@@ -23,12 +25,17 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * @author incubos
  */
 public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
+    public static final int DEFAULT_COMPACTION_THRESHOLD = 4;
+
+    private static final Logger log = LoggerFactory.getLogger(ReferenceDao.class);
+
     private final Config config;
-    private final Arena arena;
+    private final int compactionThreshold;
 
     private final ReadWriteLock lock = new ReentrantReadWriteLock();
     // Guarded by lock
     private volatile TableSet tableSet;
+    private final AtomicInteger nextSequence;
 
     private final ExecutorService flusher =
             Executors.newSingleThreadExecutor(r -> {
@@ -46,8 +53,14 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
     private final AtomicBoolean closed = new AtomicBoolean();
 
     public ReferenceDao(final Config config) throws IOException {
+        this(config, DEFAULT_COMPACTION_THRESHOLD);
+    }
+
+    public ReferenceDao(
+            final Config config,
+            final int compactionThreshold) throws IOException {
         this.config = config;
-        this.arena = Arena.ofShared();
+        this.compactionThreshold = compactionThreshold;
 
         // First complete promotion of compacted SSTables
         SSTables.promote(
@@ -58,8 +71,12 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
         this.tableSet =
                 TableSet.from(
                         SSTables.discover(
-                                arena,
                                 config.basePath()));
+        this.nextSequence = new AtomicInteger(tableSet.nextSequence());
+
+        if (tableSet.ssTables.size() >= compactionThreshold) {
+            initiateCompaction(true);
+        }
     }
 
     @Override
@@ -138,7 +155,7 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
             }
 
             // Write
-            final int sequence = currentTableSet.nextSequence();
+            final int sequence = nextSequence.getAndIncrement();
             try {
                 new SSTableWriter()
                         .write(
@@ -146,7 +163,7 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
                                 sequence,
                                 currentTableSet.flushingTable.get(null, null));
             } catch (IOException e) {
-                e.printStackTrace();
+                log.error(e.getMessage(), e);
                 Runtime.getRuntime().halt(-1);
                 return;
             }
@@ -155,21 +172,26 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
             final SSTable flushed;
             try {
                 flushed = SSTables.open(
-                        arena,
                         config.basePath(),
                         sequence);
             } catch (IOException e) {
-                e.printStackTrace();
+                log.error(e.getMessage(), e);
                 Runtime.getRuntime().halt(-2);
                 return;
             }
 
             // Switch
+            final boolean autoCompact;
             lock.writeLock().lock();
             try {
                 this.tableSet = this.tableSet.flushed(flushed);
+                autoCompact = this.tableSet.ssTables.size() >= compactionThreshold;
             } finally {
                 lock.writeLock().unlock();
+            }
+
+            if (autoCompact) {
+                initiateCompaction(true);
             }
         }).state();
     }
@@ -181,6 +203,10 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
 
     @Override
     public void compact() throws IOException {
+        initiateCompaction(false);
+    }
+
+    private void initiateCompaction(final boolean auto) {
         compactor.submit(() -> {
             final TableSet currentTableSet;
             lock.writeLock().lock();
@@ -190,9 +216,16 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
                     // Nothing to compact
                     return;
                 }
+
+                if (auto && currentTableSet.ssTables.size() < compactionThreshold) {
+                    // Not enough SSTables to compact
+                    return;
+                }
             } finally {
                 lock.writeLock().unlock();
             }
+
+            final long startNanos = System.nanoTime();
 
             // Compact to 0
             try {
@@ -212,7 +245,6 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
             try {
                 compacted =
                         SSTables.open(
-                                arena,
                                 config.basePath(),
                                 0);
             } catch (IOException e) {
@@ -269,6 +301,11 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
             } finally {
                 lock.writeLock().unlock();
             }
+
+            log.info(
+                    "Compacted {} SSTables in {} ms",
+                    currentTableSet.ssTables.size(),
+                    (System.nanoTime() - startNanos) / 1_000_000);
         }).state();
     }
 
@@ -286,7 +323,6 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
         flusher.close();
         compactor.close();
 
-        // Close arena
-        arena.close();
+        // SSTables are unmapped by GC
     }
 }

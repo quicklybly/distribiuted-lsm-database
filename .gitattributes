@@ -1,0 +1,2 @@
+reports/hw2/results/results-archive.tar.xz filter=lfs diff=lfs merge=lfs -text
+reports/hw1/results/archive.tar.gz filter=lfs diff=lfs merge=lfs -text

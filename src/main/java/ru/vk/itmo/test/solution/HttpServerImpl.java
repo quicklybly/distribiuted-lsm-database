@@ -1,6 +1,14 @@
 package ru.vk.itmo.test.solution;
 
-import one.nio.http.*;
+import one.nio.http.HttpException;
+import one.nio.http.HttpServer;
+import one.nio.http.HttpServerConfig;
+import one.nio.http.HttpSession;
+import one.nio.http.Param;
+import one.nio.http.Path;
+import one.nio.http.Request;
+import one.nio.http.RequestMethod;
+import one.nio.http.Response;
 import one.nio.server.AcceptorConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -11,33 +19,94 @@ import ru.vk.itmo.dao.Entry;
 
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
+import java.util.concurrent.RejectedExecutionException;
 
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static one.nio.http.Request.*;
-import static one.nio.http.Response.*;
+import static one.nio.http.Request.METHOD_DELETE;
+import static one.nio.http.Request.METHOD_GET;
+import static one.nio.http.Request.METHOD_PUT;
+import static one.nio.http.Response.ACCEPTED;
+import static one.nio.http.Response.BAD_REQUEST;
+import static one.nio.http.Response.CREATED;
+import static one.nio.http.Response.EMPTY;
+import static one.nio.http.Response.INTERNAL_ERROR;
+import static one.nio.http.Response.METHOD_NOT_ALLOWED;
+import static one.nio.http.Response.NOT_FOUND;
+import static one.nio.http.Response.SERVICE_UNAVAILABLE;
 
 public class HttpServerImpl extends HttpServer {
 
     private static final Logger log = LoggerFactory.getLogger(HttpServerImpl.class);
 
     private final Dao<MemorySegment, Entry<MemorySegment>> dao;
+    private final RequestExecutor executor;
 
-    public HttpServerImpl(ServiceConfig config, Dao<MemorySegment, Entry<MemorySegment>> dao) throws IOException {
-        super(httpServerConfig(config));
+    public HttpServerImpl(
+            ServiceConfig config,
+            Dao<MemorySegment, Entry<MemorySegment>> dao,
+            RequestExecutor executor,
+            int selectors
+    ) throws IOException {
+        super(httpServerConfig(config, selectors));
         this.dao = dao;
+        this.executor = executor;
     }
 
-    private static HttpServerConfig httpServerConfig(ServiceConfig config) {
+    private static HttpServerConfig httpServerConfig(ServiceConfig config, int selectors) {
         final var acceptor = new AcceptorConfig();
         acceptor.port = config.selfPort();
         acceptor.reusePort = true;
 
         final var httpConfig = new HttpServerConfig();
         httpConfig.acceptors = new AcceptorConfig[]{acceptor};
+        httpConfig.selectors = selectors;
         httpConfig.closeSessions = true;
 
         return httpConfig;
+    }
+
+    @Override
+    public void handleRequest(Request request, HttpSession session) throws IOException {
+        if (executor == null) {
+            super.handleRequest(request, session);
+            return;
+        }
+
+        try {
+            executor.execute(() -> process(request, session), () -> expire(session));
+        } catch (RejectedExecutionException e) {
+            session.sendResponse(new Response(SERVICE_UNAVAILABLE, EMPTY));
+        }
+    }
+
+    private void expire(HttpSession session) {
+        try {
+            session.sendResponse(new Response(SERVICE_UNAVAILABLE, EMPTY));
+        } catch (IOException e) {
+            log.debug("Cannot send response", e);
+            session.close();
+        }
+    }
+
+    private void process(Request request, HttpSession session) {
+        try {
+            super.handleRequest(request, session);
+        } catch (IOException e) {
+            log.debug("Cannot send response", e);
+            session.close();
+        } catch (Exception e) {
+            final boolean badRequest = e instanceof HttpException;
+            if (!badRequest) {
+                log.error("Request processing failed: {}", request.getURI(), e);
+            }
+            try {
+                session.sendResponse(new Response(badRequest ? BAD_REQUEST : INTERNAL_ERROR, EMPTY));
+            } catch (IOException ioe) {
+                log.debug("Cannot send error response", ioe);
+                session.close();
+            }
+        }
     }
 
     @Path("/v0/entity")

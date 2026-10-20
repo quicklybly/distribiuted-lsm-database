@@ -8,9 +8,14 @@ services:
     environment:
       DATA_DIR: /var/lib/highload
       FLUSH_THRESHOLD_MB: ${FLUSH_THRESHOLD_MB:-16}
+      WORKERS: ${WORKERS:-}
+      QUEUE_CAPACITY: ${QUEUE_CAPACITY:-}
+      QUEUE_TYPE: ${QUEUE_TYPE:-}
+      QUEUE_TIMEOUT_MS: ${QUEUE_TIMEOUT_MS:-}
+      SELECTORS: ${SELECTORS:-}
       JAVA_OPTS: >-
-        -Xms128m
-        -Xmx128m
+        -Xms${HEAP:-128m}
+        -Xmx${HEAP:-128m}
         -XX:+AlwaysPreTouch
         -XX:+PrintFlagsFinal
         -XX:+ExitOnOutOfMemoryError
@@ -23,8 +28,8 @@ services:
         ${GC_OPTS:-}
     volumes:
       - data:/var/lib/highload
-    cpus: 1
-    cpuset: 0,1
+    cpus: ${CPUS:-1}
+    cpuset: ${CPUSET:-0,1}
     # Keep memswap_limit equal to mem_limit: no swap
     mem_limit: ${MEM_LIMIT:-256m}
     memswap_limit: ${MEM_LIMIT:-256m}
@@ -33,6 +38,19 @@ services:
       - SYS_ADMIN
     security_opt:
       - seccomp=unconfined
+
+  # docker compose --profile load run --rm -T wrk <args>
+  wrk:
+    profiles: [load]
+    build:
+      context: reports/hw2/wrk
+      dockerfile: Dockerfile.wrk2
+    image: hl-wrk2
+    environment:
+      KEYSPACE: ${KEYSPACE:-1000000}
+    volumes:
+      - ./reports/hw2/wrk:/wrk:ro
+    cpuset: ${WRK_CPUSET:-4-11}
 
 volumes:
   data:

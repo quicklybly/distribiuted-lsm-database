@@ -1,0 +1,95 @@
+## time
+1791135792.988633596
+## memory.events
+low 0
+high 0
+max 0
+oom 0
+oom_kill 0
+oom_group_kill 0
+## memory.pressure
+some avg10=0.00 avg60=0.00 avg300=0.00 total=0
+full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+## io.pressure
+some avg10=0.00 avg60=0.00 avg300=0.00 total=37741
+full avg10=0.00 avg60=0.00 avg300=0.00 total=13699
+## cpu.pressure
+some avg10=57.66 avg60=54.84 avg300=26.51 total=105197885
+full avg10=1.30 avg60=1.22 avg300=0.64 total=3557453
+## cpu.stat
+usage_usec 546303537
+user_usec 242500219
+system_usec 303803317
+nice_usec 0
+nr_periods 1822
+nr_throttled 2
+throttled_usec 1013
+nr_bursts 0
+burst_usec 0
+## memory.stat
+anon 2395758592
+file 475504640
+file_dirty 0
+file_writeback 0
+workingset_refault_file 0
+pgmajfault 0
+## memory.current
+2895810560
+## proc.stat
+cpu0 749622 0 408549 29615046 74162 0 692924 0 0 0
+cpu1 562877 0 403478 30181446 128448 0 282372 0 0 0
+cpu2 556412 0 400094 30237372 119428 0 232592 0 0 0
+cpu3 551833 0 400347 30253725 113488 0 225299 0 0 0
+cpu4 419173 0 326694 30584300 103638 0 109603 0 0 0
+cpu5 420932 0 328543 30587312 100295 0 109516 0 0 0
+cpu6 418121 0 326191 30595806 98995 0 108538 0 0 0
+cpu7 417591 0 325401 30599063 97122 0 108551 0 0 0
+cpu8 417060 0 325886 30602061 95754 0 108191 0 0 0
+cpu9 416822 0 326183 30601093 95708 0 109215 0 0 0
+cpu10 417100 0 325725 30602746 94561 0 109253 0 0 0
+cpu11 415895 0 326564 30603871 93912 0 108899 0 0 0
+cpu12 312162 0 243241 30936230 94460 0 8762 0 0 0
+cpu13 310646 0 245180 30937880 93255 0 8709 0 0 0
+cpu14 320164 0 243999 30929169 93038 0 8738 0 0 0
+cpu15 317233 0 244080 30931500 92510 0 8725 0 0 0
+cpu16 318339 0 245258 30930625 91888 0 8759 0 0 0
+cpu17 320750 0 246974 30925849 91757 0 8759 0 0 0
+## ctxt
+java: voluntary_ctxt_switches: 33 nonvoluntary_ctxt_switches: 8 
+Attach Listener: voluntary_ctxt_switches: 18 nonvoluntary_ctxt_switches: 0 
+java: voluntary_ctxt_switches: 198 nonvoluntary_ctxt_switches: 21 
+GC Thread#0: voluntary_ctxt_switches: 4290 nonvoluntary_ctxt_switches: 696 
+G1 Main Marker: voluntary_ctxt_switches: 109 nonvoluntary_ctxt_switches: 25 
+G1 Conc#0: voluntary_ctxt_switches: 152 nonvoluntary_ctxt_switches: 3818 
+GC Thread#1: voluntary_ctxt_switches: 4284 nonvoluntary_ctxt_switches: 680 
+GC Thread#2: voluntary_ctxt_switches: 4285 nonvoluntary_ctxt_switches: 686 
+GC Thread#3: voluntary_ctxt_switches: 4240 nonvoluntary_ctxt_switches: 694 
+G1 Refine#0: voluntary_ctxt_switches: 5329 nonvoluntary_ctxt_switches: 36417 
+G1 Service: voluntary_ctxt_switches: 1603 nonvoluntary_ctxt_switches: 72 
+VM Periodic Tas: voluntary_ctxt_switches: 61 nonvoluntary_ctxt_switches: 0 
+VM Thread: voluntary_ctxt_switches: 5577 nonvoluntary_ctxt_switches: 520 
+Reference Handl: voluntary_ctxt_switches: 18 nonvoluntary_ctxt_switches: 1 
+Finalizer: voluntary_ctxt_switches: 9 nonvoluntary_ctxt_switches: 1 
+Signal Dispatch: voluntary_ctxt_switches: 11 nonvoluntary_ctxt_switches: 1 
+Service Thread: voluntary_ctxt_switches: 262 nonvoluntary_ctxt_switches: 6 
+Monitor Deflati: voluntary_ctxt_switches: 990 nonvoluntary_ctxt_switches: 8 
+C2 CompilerThre: voluntary_ctxt_switches: 898 nonvoluntary_ctxt_switches: 1410 
+C1 CompilerThre: voluntary_ctxt_switches: 863 nonvoluntary_ctxt_switches: 184 
+Notification Th: voluntary_ctxt_switches: 9 nonvoluntary_ctxt_switches: 0 
+Common-Cleaner: voluntary_ctxt_switches: 16 nonvoluntary_ctxt_switches: 45 
+worker-1: voluntary_ctxt_switches: 1983140 nonvoluntary_ctxt_switches: 375225 
+worker-2: voluntary_ctxt_switches: 1984033 nonvoluntary_ctxt_switches: 373557 
+worker-3: voluntary_ctxt_switches: 1980640 nonvoluntary_ctxt_switches: 381461 
+worker-4: voluntary_ctxt_switches: 1976535 nonvoluntary_ctxt_switches: 381864 
+worker-5: voluntary_ctxt_switches: 1985799 nonvoluntary_ctxt_switches: 380036 
+worker-6: voluntary_ctxt_switches: 1985626 nonvoluntary_ctxt_switches: 382233 
+worker-7: voluntary_ctxt_switches: 1985214 nonvoluntary_ctxt_switches: 375892 
+worker-8: voluntary_ctxt_switches: 1985623 nonvoluntary_ctxt_switches: 375163 
+NIO Selector #0: voluntary_ctxt_switches: 2626447 nonvoluntary_ctxt_switches: 318316 
+NIO Selector #1: voluntary_ctxt_switches: 2620692 nonvoluntary_ctxt_switches: 327660 
+NIO Selector #2: voluntary_ctxt_switches: 2652475 nonvoluntary_ctxt_switches: 396663 
+NIO Selector #3: voluntary_ctxt_switches: 2600061 nonvoluntary_ctxt_switches: 343908 
+NIO Acceptor 0.: voluntary_ctxt_switches: 58 nonvoluntary_ctxt_switches: 18 
+NIO Cleanup: voluntary_ctxt_switches: 9 nonvoluntary_ctxt_switches: 0 
+flusher: voluntary_ctxt_switches: 1455 nonvoluntary_ctxt_switches: 3978 
+compactor: voluntary_ctxt_switches: 418 nonvoluntary_ctxt_switches: 2910 

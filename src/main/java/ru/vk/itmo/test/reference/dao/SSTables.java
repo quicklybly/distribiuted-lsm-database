@@ -60,9 +60,7 @@ final class SSTables {
     /**
      * Returns {@link List} of {@link SSTable}s from <b>freshest</b> to oldest.
      */
-    static List<SSTable> discover(
-            final Arena arena,
-            final Path baseDir) throws IOException {
+    static List<SSTable> discover(final Path baseDir) throws IOException {
         if (!Files.exists(baseDir)) {
             return Collections.emptyList();
         }
@@ -84,7 +82,7 @@ final class SSTables {
                                         fileName.length() - DATA_SUFFIX.length()));
 
                 try {
-                    result.add(open(arena, baseDir, sequence));
+                    result.add(open(baseDir, sequence));
                 } catch (IOException e) {
                     throw new UncheckedIOException(e);
                 }
@@ -98,9 +96,9 @@ final class SSTables {
     }
 
     static SSTable open(
-            final Arena arena,
             final Path baseDir,
             final int sequence) throws IOException {
+        final Arena arena = Arena.ofAuto();
         final MemorySegment index =
                 mapReadOnly(
                         arena,

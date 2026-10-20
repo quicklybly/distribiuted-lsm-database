@@ -1,0 +1,2 @@
+target_rps	cg_cores	cg_user	cg_sys	throttled_ms	cpuset_cores	cpuset_user	cpuset_sys	cpuset_irq	cs_vol_k/s	cs_invol_k/s
+300000	2.39	0.73	1.66	0	2.21	0.68	0.57	0.97	41.3	0.0

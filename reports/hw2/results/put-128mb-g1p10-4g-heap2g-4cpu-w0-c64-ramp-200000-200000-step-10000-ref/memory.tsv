@@ -1,0 +1,2 @@
+target_rps	current_mb	anon_mb	file_mb	file_dirty_mb	majfault	refault_file
+200000	2581	2258	302	0	0	0

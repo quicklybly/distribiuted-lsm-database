@@ -1,0 +1,2306 @@
+<?xml version="1.0" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg version="1.1" width="1200" height="726" onload="init(evt)" viewBox="0 0 1200 726" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<!-- Flame graph stack visualization. See https://github.com/brendangregg/FlameGraph for latest version, and http://www.brendangregg.com/flamegraphs.html for examples. -->
+<!-- NOTES:  -->
+<defs>
+	<linearGradient id="background" y1="0" y2="1" x1="0" x2="0" >
+		<stop stop-color="#eeeeee" offset="5%" />
+		<stop stop-color="#eeeeb0" offset="95%" />
+	</linearGradient>
+</defs>
+<style type="text/css">
+	text { font-family:Verdana; font-size:12px; fill:rgb(0,0,0); }
+	#search, #ignorecase { opacity:0.1; cursor:pointer; }
+	#search:hover, #search.show, #ignorecase:hover, #ignorecase.show { opacity:1; }
+	#subtitle { text-anchor:middle; font-color:rgb(160,160,160); }
+	#title { text-anchor:middle; font-size:17px}
+	#unzoom { cursor:pointer; }
+	#frames > *:hover { stroke:black; stroke-width:0.5; cursor:pointer; }
+	.hide { display:none; }
+	.parent { opacity:0.5; }
+</style>
+<script type="text/ecmascript">
+<![CDATA[
+	"use strict";
+	var details, searchbtn, unzoombtn, matchedtxt, svg, searching, currentSearchTerm, ignorecase, ignorecaseBtn;
+	function init(evt) {
+		details = document.getElementById("details").firstChild;
+		searchbtn = document.getElementById("search");
+		ignorecaseBtn = document.getElementById("ignorecase");
+		unzoombtn = document.getElementById("unzoom");
+		matchedtxt = document.getElementById("matched");
+		svg = document.getElementsByTagName("svg")[0];
+		searching = 0;
+		currentSearchTerm = null;
+
+		// use GET parameters to restore a flamegraphs state.
+		var params = get_params();
+		if (params.x && params.y)
+			zoom(find_group(document.querySelector('[x="' + params.x + '"][y="' + params.y + '"]')));
+                if (params.s) search(params.s);
+	}
+
+	// event listeners
+	window.addEventListener("click", function(e) {
+		var target = find_group(e.target);
+		if (target) {
+			if (target.nodeName == "a") {
+				if (e.ctrlKey === false) return;
+				e.preventDefault();
+			}
+			if (target.classList.contains("parent")) unzoom(true);
+			zoom(target);
+			if (!document.querySelector('.parent')) {
+				// we have basically done a clearzoom so clear the url
+				var params = get_params();
+				if (params.x) delete params.x;
+				if (params.y) delete params.y;
+				history.replaceState(null, null, parse_params(params));
+				unzoombtn.classList.add("hide");
+				return;
+			}
+
+			// set parameters for zoom state
+			var el = target.querySelector("rect");
+			if (el && el.attributes && el.attributes.y && el.attributes._orig_x) {
+				var params = get_params()
+				params.x = el.attributes._orig_x.value;
+				params.y = el.attributes.y.value;
+				history.replaceState(null, null, parse_params(params));
+			}
+		}
+		else if (e.target.id == "unzoom") clearzoom();
+		else if (e.target.id == "search") search_prompt();
+		else if (e.target.id == "ignorecase") toggle_ignorecase();
+	}, false)
+
+	// mouse-over for info
+	// show
+	window.addEventListener("mouseover", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = "Function: " + g_to_text(target);
+	}, false)
+
+	// clear
+	window.addEventListener("mouseout", function(e) {
+		var target = find_group(e.target);
+		if (target) details.nodeValue = ' ';
+	}, false)
+
+	// ctrl-F for search
+	// ctrl-I to toggle case-sensitive search
+	window.addEventListener("keydown",function (e) {
+		if (e.keyCode === 114 || (e.ctrlKey && e.keyCode === 70)) {
+			e.preventDefault();
+			search_prompt();
+		}
+		else if (e.ctrlKey && e.keyCode === 73) {
+			e.preventDefault();
+			toggle_ignorecase();
+		}
+	}, false)
+
+	// functions
+	function get_params() {
+		var params = {};
+		var paramsarr = window.location.search.substr(1).split('&');
+		for (var i = 0; i < paramsarr.length; ++i) {
+			var tmp = paramsarr[i].split("=");
+			if (!tmp[0] || !tmp[1]) continue;
+			params[tmp[0]]  = decodeURIComponent(tmp[1]);
+		}
+		return params;
+	}
+	function parse_params(params) {
+		var uri = "?";
+		for (var key in params) {
+			uri += key + '=' + encodeURIComponent(params[key]) + '&';
+		}
+		if (uri.slice(-1) == "&")
+			uri = uri.substring(0, uri.length - 1);
+		if (uri == '?')
+			uri = window.location.href.split('?')[0];
+		return uri;
+	}
+	function find_child(node, selector) {
+		var children = node.querySelectorAll(selector);
+		if (children.length) return children[0];
+	}
+	function find_group(node) {
+		var parent = node.parentElement;
+		if (!parent) return;
+		if (parent.id == "frames") return node;
+		return find_group(parent);
+	}
+	function orig_save(e, attr, val) {
+		if (e.attributes["_orig_" + attr] != undefined) return;
+		if (e.attributes[attr] == undefined) return;
+		if (val == undefined) val = e.attributes[attr].value;
+		e.setAttribute("_orig_" + attr, val);
+	}
+	function orig_load(e, attr) {
+		if (e.attributes["_orig_"+attr] == undefined) return;
+		e.attributes[attr].value = e.attributes["_orig_" + attr].value;
+		e.removeAttribute("_orig_"+attr);
+	}
+	function g_to_text(e) {
+		var text = find_child(e, "title").firstChild.nodeValue;
+		return (text)
+	}
+	function g_to_func(e) {
+		var func = g_to_text(e);
+		// if there's any manipulation we want to do to the function
+		// name before it's searched, do it here before returning.
+		return (func);
+	}
+	function update_text(e) {
+		var r = find_child(e, "rect");
+		var t = find_child(e, "text");
+		var w = parseFloat(r.attributes.width.value) -3;
+		var txt = find_child(e, "title").textContent.replace(/\([^(]*\)$/,"");
+		t.attributes.x.value = parseFloat(r.attributes.x.value) + 3;
+
+		// Smaller than this size won't fit anything
+		if (w < 2 * 12 * 0.59) {
+			t.textContent = "";
+			return;
+		}
+
+		t.textContent = txt;
+		var sl = t.getSubStringLength(0, txt.length);
+		// check if only whitespace or if we can fit the entire string into width w
+		if (/^ *$/.test(txt) || sl < w)
+			return;
+
+		// this isn't perfect, but gives a good starting point
+		// and avoids calling getSubStringLength too often
+		var start = Math.floor((w/sl) * txt.length);
+		for (var x = start; x > 0; x = x-2) {
+			if (t.getSubStringLength(0, x + 2) <= w) {
+				t.textContent = txt.substring(0, x) + "..";
+				return;
+			}
+		}
+		t.textContent = "";
+	}
+
+	// zoom
+	function zoom_reset(e) {
+		if (e.attributes != undefined) {
+			orig_load(e, "x");
+			orig_load(e, "width");
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_reset(c[i]);
+		}
+	}
+	function zoom_child(e, x, ratio) {
+		if (e.attributes != undefined) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = (parseFloat(e.attributes.x.value) - x - 10) * ratio + 10;
+				if (e.tagName == "text")
+					e.attributes.x.value = find_child(e.parentNode, "rect[x]").attributes.x.value + 3;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseFloat(e.attributes.width.value) * ratio;
+			}
+		}
+
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_child(c[i], x - 10, ratio);
+		}
+	}
+	function zoom_parent(e) {
+		if (e.attributes) {
+			if (e.attributes.x != undefined) {
+				orig_save(e, "x");
+				e.attributes.x.value = 10;
+			}
+			if (e.attributes.width != undefined) {
+				orig_save(e, "width");
+				e.attributes.width.value = parseInt(svg.width.baseVal.value) - (10 * 2);
+			}
+		}
+		if (e.childNodes == undefined) return;
+		for (var i = 0, c = e.childNodes; i < c.length; i++) {
+			zoom_parent(c[i]);
+		}
+	}
+	function zoom(node) {
+		var attr = find_child(node, "rect").attributes;
+		var width = parseFloat(attr.width.value);
+		var xmin = parseFloat(attr.x.value);
+		var xmax = parseFloat(xmin + width);
+		var ymin = parseFloat(attr.y.value);
+		var ratio = (svg.width.baseVal.value - 2 * 10) / width;
+
+		// XXX: Workaround for JavaScript float issues (fix me)
+		var fudge = 0.0001;
+
+		unzoombtn.classList.remove("hide");
+
+		var el = document.getElementById("frames").children;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var a = find_child(e, "rect").attributes;
+			var ex = parseFloat(a.x.value);
+			var ew = parseFloat(a.width.value);
+			var upstack;
+			// Is it an ancestor
+			if (0 == 0) {
+				upstack = parseFloat(a.y.value) > ymin;
+			} else {
+				upstack = parseFloat(a.y.value) < ymin;
+			}
+			if (upstack) {
+				// Direct ancestor
+				if (ex <= xmin && (ex+ew+fudge) >= xmax) {
+					e.classList.add("parent");
+					zoom_parent(e);
+					update_text(e);
+				}
+				// not in current path
+				else
+					e.classList.add("hide");
+			}
+			// Children maybe
+			else {
+				// no common path
+				if (ex < xmin || ex + fudge >= xmax) {
+					e.classList.add("hide");
+				}
+				else {
+					zoom_child(e, xmin, ratio);
+					update_text(e);
+				}
+			}
+		}
+		search();
+	}
+	function unzoom(dont_update_text) {
+		unzoombtn.classList.add("hide");
+		var el = document.getElementById("frames").children;
+		for(var i = 0; i < el.length; i++) {
+			el[i].classList.remove("parent");
+			el[i].classList.remove("hide");
+			zoom_reset(el[i]);
+			if(!dont_update_text) update_text(el[i]);
+		}
+		search();
+	}
+	function clearzoom() {
+		unzoom();
+
+		// remove zoom state
+		var params = get_params();
+		if (params.x) delete params.x;
+		if (params.y) delete params.y;
+		history.replaceState(null, null, parse_params(params));
+	}
+
+	// search
+	function toggle_ignorecase() {
+		ignorecase = !ignorecase;
+		if (ignorecase) {
+			ignorecaseBtn.classList.add("show");
+		} else {
+			ignorecaseBtn.classList.remove("show");
+		}
+		reset_search();
+		search();
+	}
+	function reset_search() {
+		var el = document.querySelectorAll("#frames rect");
+		for (var i = 0; i < el.length; i++) {
+			orig_load(el[i], "fill")
+		}
+		var params = get_params();
+		delete params.s;
+		history.replaceState(null, null, parse_params(params));
+	}
+	function search_prompt() {
+		if (!searching) {
+			var term = prompt("Enter a search term (regexp " +
+			    "allowed, eg: ^ext4_)"
+			    + (ignorecase ? ", ignoring case" : "")
+			    + "\nPress Ctrl-i to toggle case sensitivity", "");
+			if (term != null) search(term);
+		} else {
+			reset_search();
+			searching = 0;
+			currentSearchTerm = null;
+			searchbtn.classList.remove("show");
+			searchbtn.firstChild.nodeValue = "Search"
+			matchedtxt.classList.add("hide");
+			matchedtxt.firstChild.nodeValue = ""
+		}
+	}
+	function search(term) {
+		if (term) currentSearchTerm = term;
+		if (currentSearchTerm === null) return;
+
+		var re = new RegExp(currentSearchTerm, ignorecase ? 'i' : '');
+		var el = document.getElementById("frames").children;
+		var matches = new Object();
+		var maxwidth = 0;
+		for (var i = 0; i < el.length; i++) {
+			var e = el[i];
+			var func = g_to_func(e);
+			var rect = find_child(e, "rect");
+			if (func == null || rect == null)
+				continue;
+
+			// Save max width. Only works as we have a root frame
+			var w = parseFloat(rect.attributes.width.value);
+			if (w > maxwidth)
+				maxwidth = w;
+
+			if (func.match(re)) {
+				// highlight
+				var x = parseFloat(rect.attributes.x.value);
+				orig_save(rect, "fill");
+				rect.attributes.fill.value = "rgb(230,0,230)";
+
+				// remember matches
+				if (matches[x] == undefined) {
+					matches[x] = w;
+				} else {
+					if (w > matches[x]) {
+						// overwrite with parent
+						matches[x] = w;
+					}
+				}
+				searching = 1;
+			}
+		}
+		if (!searching)
+			return;
+		var params = get_params();
+		params.s = currentSearchTerm;
+		history.replaceState(null, null, parse_params(params));
+
+		searchbtn.classList.add("show");
+		searchbtn.firstChild.nodeValue = "Reset Search";
+
+		// calculate percent matched, excluding vertical overlap
+		var count = 0;
+		var lastx = -1;
+		var lastw = 0;
+		var keys = Array();
+		for (k in matches) {
+			if (matches.hasOwnProperty(k))
+				keys.push(k);
+		}
+		// sort the matched frames by their x location
+		// ascending, then width descending
+		keys.sort(function(a, b){
+			return a - b;
+		});
+		// Step through frames saving only the biggest bottom-up frames
+		// thanks to the sort order. This relies on the tree property
+		// where children are always smaller than their parents.
+		var fudge = 0.0001;	// JavaScript floating point
+		for (var k in keys) {
+			var x = parseFloat(keys[k]);
+			var w = matches[keys[k]];
+			if (x >= lastx + lastw - fudge) {
+				count += w;
+				lastx = x;
+				lastw = w;
+			}
+		}
+		// display matched percent
+		matchedtxt.classList.remove("hide");
+		var pct = 100 * count / maxwidth;
+		if (pct != 100) pct = pct.toFixed(1)
+		matchedtxt.firstChild.nodeValue = "Matched: " + pct + "%";
+	}
+]]>
+</script>
+<rect x="0.0" y="0" width="1200.0" height="726.0" fill="url(#background)"  />
+<text id="title" x="600.00" y="24" >250000 cpu</text>
+<text id="details" x="10.00" y="709" > </text>
+<text id="unzoom" x="10.00" y="24" class="hide">Reset Zoom</text>
+<text id="search" x="1090.00" y="24" >Search</text>
+<text id="ignorecase" x="1174.00" y="24" >ic</text>
+<text id="matched" x="1090.00" y="709" > </text>
+<g id="frames">
+<g >
+<title>java/lang/String.startsWith (2 samples, 0.03%)</title><rect x="810.5" y="517" width="0.4" height="15.0" fill="rgb(95,206,206)" rx="2" ry="2" />
+<text  x="813.46" y="527.5" ></text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.parseRequest (24 samples, 0.41%)</title><rect x="1046.1" y="597" width="4.8" height="15.0" fill="rgb(83,195,195)" rx="2" ry="2" />
+<text  x="1049.06" y="607.5" ></text>
+</g>
+<g >
+<title>JvmtiObjectAllocEventCollector::generate_call_for_allocated (1 samples, 0.02%)</title><rect x="1046.7" y="485" width="0.2" height="15.0" fill="rgb(199,199,58)" rx="2" ry="2" />
+<text  x="1049.66" y="495.5" ></text>
+</g>
+<g >
+<title>vframe::java_sender (1 samples, 0.02%)</title><rect x="1049.5" y="213" width="0.2" height="15.0" fill="rgb(190,190,55)" rx="2" ry="2" />
+<text  x="1052.49" y="223.5" ></text>
+</g>
+<g >
+<title>java/lang/String.isBlank (54 samples, 0.92%)</title><rect x="815.3" y="533" width="10.9" height="15.0" fill="rgb(77,190,190)" rx="2" ry="2" />
+<text  x="818.31" y="543.5" ></text>
+</g>
+<g >
+<title>C2 Runtime new_instance (2 samples, 0.03%)</title><rect x="1045.7" y="517" width="0.4" height="15.0" fill="rgb(203,55,55)" rx="2" ry="2" />
+<text  x="1048.65" y="527.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl.asSliceNoCheck (887 samples, 15.18%)</title><rect x="827.4" y="421" width="179.1" height="15.0" fill="rgb(87,199,199)" rx="2" ry="2" />
+<text  x="830.42" y="431.5" >jdk/internal/foreign/Ab..</text>
+</g>
+<g >
+<title>sun/nio/ch/Util$2.clear (2 samples, 0.03%)</title><rect x="95.0" y="629" width="0.4" height="15.0" fill="rgb(62,176,176)" rx="2" ry="2" />
+<text  x="97.99" y="639.5" ></text>
+</g>
+<g >
+<title>MemAllocator::Allocation::notify_allocation_jvmti_sampler (2 samples, 0.03%)</title><rect x="810.9" y="405" width="0.4" height="15.0" fill="rgb(220,220,66)" rx="2" ry="2" />
+<text  x="813.87" y="415.5" ></text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (602 samples, 10.30%)</title><rect x="1064.6" y="421" width="121.6" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="1067.63" y="431.5" >/usr/lib/aarch6..</text>
+</g>
+<g >
+<title>epoll_wait (1 samples, 0.02%)</title><rect x="79.0" y="549" width="0.2" height="15.0" fill="rgb(236,103,103)" rx="2" ry="2" />
+<text  x="82.04" y="559.5" ></text>
+</g>
+<g >
+<title>java/lang/invoke/LambdaForm$DMH.0x000000f0010cb000.newInvokeSpecial (2 samples, 0.03%)</title><rect x="1049.5" y="517" width="0.4" height="15.0" fill="rgb(102,213,213)" rx="2" ry="2" />
+<text  x="1052.49" y="527.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/EPollSelectorImpl.doSelect (304 samples, 5.20%)</title><rect x="33.6" y="597" width="61.4" height="15.0" fill="rgb(102,247,102)" rx="2" ry="2" />
+<text  x="36.62" y="607.5" >sun/ni..</text>
+</g>
+<g >
+<title>JvmtiHandshake::execute (1 samples, 0.02%)</title><rect x="1049.5" y="293" width="0.2" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="1052.49" y="303.5" ></text>
+</g>
+<g >
+<title>jbyte_arraycopy (1 samples, 0.02%)</title><rect x="820.6" y="485" width="0.2" height="15.0" fill="rgb(226,88,88)" rx="2" ry="2" />
+<text  x="823.56" y="495.5" ></text>
+</g>
+<g >
+<title>ru/vk/itmo/test/reference/dao/TableSet.get (1,076 samples, 18.41%)</title><rect x="827.2" y="501" width="217.2" height="15.0" fill="rgb(80,227,80)" rx="2" ry="2" />
+<text  x="830.22" y="511.5" >ru/vk/itmo/test/reference/da..</text>
+</g>
+<g >
+<title>__read (1 samples, 0.02%)</title><rect x="1186.4" y="453" width="0.2" height="15.0" fill="rgb(221,81,81)" rx="2" ry="2" />
+<text  x="1189.37" y="463.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/SegmentFactories.fromArray (2 samples, 0.03%)</title><rect x="1044.4" y="485" width="0.4" height="15.0" fill="rgb(91,202,202)" rx="2" ry="2" />
+<text  x="1047.44" y="495.5" ></text>
+</g>
+<g >
+<title>MemAllocator::Allocation::notify_allocation_jvmti_sampler (1 samples, 0.02%)</title><rect x="1046.7" y="517" width="0.2" height="15.0" fill="rgb(220,220,66)" rx="2" ry="2" />
+<text  x="1049.66" y="527.5" ></text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (606 samples, 10.37%)</title><rect x="1064.0" y="437" width="122.4" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="1067.03" y="447.5" >/usr/lib/aarch6..</text>
+</g>
+<g >
+<title>C2 Runtime new_array (1 samples, 0.02%)</title><rect x="13.4" y="613" width="0.2" height="15.0" fill="rgb(206,59,59)" rx="2" ry="2" />
+<text  x="16.43" y="623.5" ></text>
+</g>
+<g >
+<title>break_stack_range (3 samples, 0.05%)</title><rect x="10.2" y="661" width="0.6" height="15.0" fill="rgb(200,50,50)" rx="2" ry="2" />
+<text  x="13.20" y="671.5" ></text>
+</g>
+<g >
+<title>JvmtiObjectAllocEventCollector::generate_call_for_allocated (2 samples, 0.03%)</title><rect x="108.3" y="389" width="0.4" height="15.0" fill="rgb(199,199,58)" rx="2" ry="2" />
+<text  x="111.32" y="399.5" ></text>
+</g>
+<g >
+<title>arrayof_jlong_disjoint_arraycopy (3 samples, 0.05%)</title><rect x="1044.8" y="565" width="0.7" height="15.0" fill="rgb(234,100,100)" rx="2" ry="2" />
+<text  x="1047.85" y="575.5" ></text>
+</g>
+<g >
+<title>java/nio/Buffer.position (1 samples, 0.02%)</title><rect x="1060.8" y="437" width="0.2" height="15.0" fill="rgb(63,177,177)" rx="2" ry="2" />
+<text  x="1063.80" y="447.5" ></text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.handleParsedRequest (1 samples, 0.02%)</title><rect x="1189.4" y="629" width="0.2" height="15.0" fill="rgb(90,201,201)" rx="2" ry="2" />
+<text  x="1192.39" y="639.5" ></text>
+</g>
+<g >
+<title>DebugInfoReadStream::read_object_value (2 samples, 0.03%)</title><rect x="108.3" y="101" width="0.4" height="15.0" fill="rgb(213,213,64)" rx="2" ry="2" />
+<text  x="111.32" y="111.5" ></text>
+</g>
+<g >
+<title>jvmti_GetStackTrace (1 samples, 0.02%)</title><rect x="811.1" y="309" width="0.2" height="15.0" fill="rgb(216,74,74)" rx="2" ry="2" />
+<text  x="814.07" y="319.5" ></text>
+</g>
+<g >
+<title>JvmtiEnvBase::get_stack_trace (1 samples, 0.02%)</title><rect x="1056.8" y="309" width="0.2" height="15.0" fill="rgb(198,198,58)" rx="2" ry="2" />
+<text  x="1059.76" y="319.5" ></text>
+</g>
+<g >
+<title>MemAllocator::mem_allocate_inside_tlab_slow (1 samples, 0.02%)</title><rect x="1044.6" y="373" width="0.2" height="15.0" fill="rgb(219,219,66)" rx="2" ry="2" />
+<text  x="1047.64" y="383.5" ></text>
+</g>
+<g >
+<title>ThreadLocalAllocBuffer::retire (1 samples, 0.02%)</title><rect x="1045.9" y="421" width="0.2" height="15.0" fill="rgb(224,224,68)" rx="2" ry="2" />
+<text  x="1048.86" y="431.5" ></text>
+</g>
+<g >
+<title>java/nio/MappedByteBuffer.position (1 samples, 0.02%)</title><rect x="1060.8" y="469" width="0.2" height="15.0" fill="rgb(88,200,200)" rx="2" ry="2" />
+<text  x="1063.80" y="479.5" ></text>
+</g>
+<g >
+<title>InstanceKlass::allocate_instance (2 samples, 0.03%)</title><rect x="1045.7" y="485" width="0.4" height="15.0" fill="rgb(208,208,62)" rx="2" ry="2" />
+<text  x="1048.65" y="495.5" ></text>
+</g>
+<g >
+<title>ru/vk/itmo/test/solution/HttpServerImpl.toMs (2 samples, 0.03%)</title><rect x="1044.4" y="533" width="0.4" height="15.0" fill="rgb(96,207,207)" rx="2" ry="2" />
+<text  x="1047.44" y="543.5" ></text>
+</g>
+<g >
+<title>one/nio/util/ByteArrayBuilder.&lt;init&gt; (2 samples, 0.03%)</title><rect x="108.3" y="501" width="0.4" height="15.0" fill="rgb(103,213,213)" rx="2" ry="2" />
+<text  x="111.32" y="511.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/EPollSelectorImpl.processEvents (36 samples, 0.62%)</title><rect x="79.2" y="581" width="7.3" height="15.0" fill="rgb(77,189,189)" rx="2" ry="2" />
+<text  x="82.25" y="591.5" ></text>
+</g>
+<g >
+<title>convertReturnVal (2 samples, 0.03%)</title><rect x="806.6" y="341" width="0.4" height="15.0" fill="rgb(229,92,92)" rx="2" ry="2" />
+<text  x="809.63" y="351.5" ></text>
+</g>
+<g >
+<title>JvmtiSampledObjectAllocEventCollector::~JvmtiSampledObjectAllocEventCollector (1 samples, 0.02%)</title><rect x="1044.4" y="389" width="0.2" height="15.0" fill="rgb(202,202,59)" rx="2" ry="2" />
+<text  x="1047.44" y="399.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl.lambda$toArray$0 (1 samples, 0.02%)</title><rect x="826.2" y="485" width="0.2" height="15.0" fill="rgb(94,205,205)" rx="2" ry="2" />
+<text  x="829.21" y="495.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketDispatcher.write0 (3,334 samples, 57.04%)</title><rect x="134.0" y="357" width="673.0" height="15.0" fill="rgb(104,250,104)" rx="2" ry="2" />
+<text  x="136.96" y="367.5" >sun/nio/ch/SocketDispatcher.write0</text>
+</g>
+<g >
+<title>InstanceKlass::allocate_instance (1 samples, 0.02%)</title><rect x="1044.4" y="437" width="0.2" height="15.0" fill="rgb(208,208,62)" rx="2" ry="2" />
+<text  x="1047.44" y="447.5" ></text>
+</g>
+<g >
+<title>one/nio/http/Response.&lt;init&gt; (1 samples, 0.02%)</title><rect x="826.6" y="517" width="0.2" height="15.0" fill="rgb(66,180,180)" rx="2" ry="2" />
+<text  x="829.61" y="527.5" ></text>
+</g>
+<g >
+<title>ObjectSampler::recordAllocation (1 samples, 0.02%)</title><rect x="1045.7" y="389" width="0.2" height="15.0" fill="rgb(209,209,62)" rx="2" ry="2" />
+<text  x="1048.65" y="399.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SelectorImpl.end (1 samples, 0.02%)</title><rect x="94.8" y="581" width="0.2" height="15.0" fill="rgb(57,172,172)" rx="2" ry="2" />
+<text  x="97.79" y="591.5" ></text>
+</g>
+<g >
+<title>jdk/internal/misc/Unsafe.checkPrimitivePointer (5 samples, 0.09%)</title><rect x="1058.4" y="405" width="1.0" height="15.0" fill="rgb(72,185,185)" rx="2" ry="2" />
+<text  x="1061.37" y="415.5" ></text>
+</g>
+<g >
+<title>java/util/concurrent/atomic/LongAdder.increment (1 samples, 0.02%)</title><rect x="809.9" y="517" width="0.2" height="15.0" fill="rgb(54,169,169)" rx="2" ry="2" />
+<text  x="812.86" y="527.5" ></text>
+</g>
+<g >
+<title>Profiler::recordSample (1 samples, 0.02%)</title><rect x="826.6" y="357" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="829.61" y="367.5" ></text>
+</g>
+<g >
+<title>WallClock::signalHandler (4 samples, 0.07%)</title><rect x="805.4" y="293" width="0.8" height="15.0" fill="rgb(219,219,66)" rx="2" ry="2" />
+<text  x="808.41" y="303.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketDispatcher.read (620 samples, 10.61%)</title><rect x="1061.4" y="501" width="125.2" height="15.0" fill="rgb(93,204,204)" rx="2" ry="2" />
+<text  x="1064.40" y="511.5" >sun/nio/ch/Sock..</text>
+</g>
+<g >
+<title>java/lang/StringLatin1.regionMatchesCI (1 samples, 0.02%)</title><rect x="809.3" y="501" width="0.2" height="15.0" fill="rgb(85,197,197)" rx="2" ry="2" />
+<text  x="812.25" y="511.5" ></text>
+</g>
+<g >
+<title>compiledVFrame::compiledVFrame (2 samples, 0.03%)</title><rect x="108.3" y="165" width="0.4" height="15.0" fill="rgb(216,216,64)" rx="2" ry="2" />
+<text  x="111.32" y="175.5" ></text>
+</g>
+<g >
+<title>java/lang/ThreadLocal.getCarrierThreadLocal (1 samples, 0.02%)</title><rect x="1186.6" y="469" width="0.2" height="15.0" fill="rgb(63,177,177)" rx="2" ry="2" />
+<text  x="1189.57" y="479.5" ></text>
+</g>
+<g >
+<title>JvmtiEnv::GetStackTrace (1 samples, 0.02%)</title><rect x="1045.7" y="341" width="0.2" height="15.0" fill="rgb(194,194,57)" rx="2" ry="2" />
+<text  x="1048.65" y="351.5" ></text>
+</g>
+<g >
+<title>OptoRuntime::new_instance_C (2 samples, 0.03%)</title><rect x="810.9" y="453" width="0.4" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="813.87" y="463.5" ></text>
+</g>
+<g >
+<title>C2 Runtime new_instance (2 samples, 0.03%)</title><rect x="1049.5" y="485" width="0.4" height="15.0" fill="rgb(203,55,55)" rx="2" ry="2" />
+<text  x="1052.49" y="495.5" ></text>
+</g>
+<g >
+<title>large_arrays_hashcode_boolean (1 samples, 0.02%)</title><rect x="1045.5" y="565" width="0.2" height="15.0" fill="rgb(217,75,75)" rx="2" ry="2" />
+<text  x="1048.45" y="575.5" ></text>
+</g>
+<g >
+<title>unknown (3 samples, 0.05%)</title><rect x="1189.4" y="661" width="0.6" height="15.0" fill="rgb(248,120,120)" rx="2" ry="2" />
+<text  x="1192.39" y="671.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/Util.getTemporaryDirectBuffer (1 samples, 0.02%)</title><rect x="1189.6" y="517" width="0.2" height="15.0" fill="rgb(106,216,216)" rx="2" ry="2" />
+<text  x="1192.60" y="527.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl.asSlice (887 samples, 15.18%)</title><rect x="827.4" y="437" width="179.1" height="15.0" fill="rgb(97,208,208)" rx="2" ry="2" />
+<text  x="830.42" y="447.5" >jdk/internal/foreign/Ab..</text>
+</g>
+<g >
+<title>java/util/HashMap$KeySet.iterator (6 samples, 0.10%)</title><rect x="15.5" y="581" width="1.2" height="15.0" fill="rgb(53,168,168)" rx="2" ry="2" />
+<text  x="18.45" y="591.5" ></text>
+</g>
+<g >
+<title>MemAllocator::Allocation::notify_allocation_jvmti_sampler (1 samples, 0.02%)</title><rect x="826.2" y="405" width="0.2" height="15.0" fill="rgb(220,220,66)" rx="2" ry="2" />
+<text  x="829.21" y="415.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 0.02%)</title><rect x="1046.9" y="405" width="0.2" height="15.0" fill="rgb(232,97,97)" rx="2" ry="2" />
+<text  x="1049.87" y="415.5" ></text>
+</g>
+<g >
+<title>unsafe_arraycopy (8 samples, 0.14%)</title><rect x="807.0" y="357" width="1.6" height="15.0" fill="rgb(230,95,95)" rx="2" ry="2" />
+<text  x="810.03" y="367.5" ></text>
+</g>
+<g >
+<title>one/nio/net/SelectableJavaSocket.checkTimeout (1 samples, 0.02%)</title><rect x="1057.4" y="581" width="0.2" height="15.0" fill="rgb(62,176,176)" rx="2" ry="2" />
+<text  x="1060.36" y="591.5" ></text>
+</g>
+<g >
+<title>GetStackTraceClosure::do_thread (1 samples, 0.02%)</title><rect x="1049.5" y="261" width="0.2" height="15.0" fill="rgb(190,190,55)" rx="2" ry="2" />
+<text  x="1052.49" y="271.5" ></text>
+</g>
+<g >
+<title>JvmtiHandshake::execute (2 samples, 0.03%)</title><rect x="108.3" y="293" width="0.4" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="111.32" y="303.5" ></text>
+</g>
+<g >
+<title>vframe::java_sender (1 samples, 0.02%)</title><rect x="826.2" y="197" width="0.2" height="15.0" fill="rgb(190,190,55)" rx="2" ry="2" />
+<text  x="829.21" y="207.5" ></text>
+</g>
+<g >
+<title>TypeArrayKlass::allocate_common (1 samples, 0.02%)</title><rect x="1056.8" y="517" width="0.2" height="15.0" fill="rgb(175,175,50)" rx="2" ry="2" />
+<text  x="1059.76" y="527.5" ></text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.processHttpBuffer (1 samples, 0.02%)</title><rect x="1189.4" y="645" width="0.2" height="15.0" fill="rgb(91,238,91)" rx="2" ry="2" />
+<text  x="1192.39" y="655.5" ></text>
+</g>
+<g >
+<title>java/util/HashMap$KeyIterator.&lt;init&gt; (6 samples, 0.10%)</title><rect x="15.5" y="565" width="1.2" height="15.0" fill="rgb(101,212,212)" rx="2" ry="2" />
+<text  x="18.45" y="575.5" ></text>
+</g>
+<g >
+<title>OptoRuntime::new_instance_C (1 samples, 0.02%)</title><rect x="826.4" y="501" width="0.2" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="829.41" y="511.5" ></text>
+</g>
+<g >
+<title>one/nio/http/Request.getHeader (2 samples, 0.03%)</title><rect x="1052.1" y="597" width="0.4" height="15.0" fill="rgb(87,199,199)" rx="2" ry="2" />
+<text  x="1055.11" y="607.5" ></text>
+</g>
+<g >
+<title>OptoRuntime::new_instance_C (1 samples, 0.02%)</title><rect x="1044.4" y="453" width="0.2" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="1047.44" y="463.5" ></text>
+</g>
+<g >
+<title>jint_arraycopy (1 samples, 0.02%)</title><rect x="822.0" y="485" width="0.2" height="15.0" fill="rgb(202,53,53)" rx="2" ry="2" />
+<text  x="824.97" y="495.5" ></text>
+</g>
+<g >
+<title>java/util/concurrent/atomic/Striped64$Cell.cas (1 samples, 0.02%)</title><rect x="809.9" y="485" width="0.2" height="15.0" fill="rgb(101,212,212)" rx="2" ry="2" />
+<text  x="812.86" y="495.5" ></text>
+</g>
+<g >
+<title>one/nio/net/JavaSocket.write (1 samples, 0.02%)</title><rect x="1189.4" y="533" width="0.2" height="15.0" fill="rgb(58,172,172)" rx="2" ry="2" />
+<text  x="1192.39" y="543.5" ></text>
+</g>
+<g >
+<title>java/nio/MappedByteBuffer.position (1 samples, 0.02%)</title><rect x="1061.0" y="501" width="0.2" height="15.0" fill="rgb(88,200,200)" rx="2" ry="2" />
+<text  x="1064.00" y="511.5" ></text>
+</g>
+<g >
+<title>Profiler::recordSample (1 samples, 0.02%)</title><rect x="1046.9" y="421" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="1049.87" y="431.5" ></text>
+</g>
+<g >
+<title>OptoRuntime::new_array_C (1 samples, 0.02%)</title><rect x="13.4" y="597" width="0.2" height="15.0" fill="rgb(206,206,61)" rx="2" ry="2" />
+<text  x="16.43" y="607.5" ></text>
+</g>
+<g >
+<title>unsafe_arraycopy (2 samples, 0.03%)</title><rect x="1051.7" y="581" width="0.4" height="15.0" fill="rgb(230,95,95)" rx="2" ry="2" />
+<text  x="1054.71" y="591.5" ></text>
+</g>
+<g >
+<title>C2 Runtime new_instance (2 samples, 0.03%)</title><rect x="1046.5" y="581" width="0.4" height="15.0" fill="rgb(203,55,55)" rx="2" ry="2" />
+<text  x="1049.46" y="591.5" ></text>
+</g>
+<g >
+<title>MemAllocator::allocate (1 samples, 0.02%)</title><rect x="13.4" y="565" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="16.43" y="575.5" ></text>
+</g>
+<g >
+<title>java/lang/String.isLatin1 (15 samples, 0.26%)</title><rect x="812.1" y="485" width="3.0" height="15.0" fill="rgb(54,168,168)" rx="2" ry="2" />
+<text  x="815.08" y="495.5" ></text>
+</g>
+<g >
+<title>one/nio/http/Request.getRequiredParameter (25 samples, 0.43%)</title><rect x="810.1" y="549" width="5.0" height="15.0" fill="rgb(83,195,195)" rx="2" ry="2" />
+<text  x="813.06" y="559.5" ></text>
+</g>
+<g >
+<title>java/lang/String.regionMatches (2 samples, 0.03%)</title><rect x="809.0" y="517" width="0.5" height="15.0" fill="rgb(58,172,172)" rx="2" ry="2" />
+<text  x="812.05" y="527.5" ></text>
+</g>
+<g >
+<title>__kernel_clock_gettime (66 samples, 1.13%)</title><rect x="19.1" y="597" width="13.3" height="15.0" fill="rgb(229,92,92)" rx="2" ry="2" />
+<text  x="22.08" y="607.5" ></text>
+</g>
+<g >
+<title>copy_byte_f (1 samples, 0.02%)</title><rect x="823.0" y="469" width="0.2" height="15.0" fill="rgb(248,120,120)" rx="2" ry="2" />
+<text  x="825.98" y="479.5" ></text>
+</g>
+<g >
+<title>one/nio/util/Utf8.write (30 samples, 0.51%)</title><rect x="115.0" y="485" width="6.0" height="15.0" fill="rgb(108,218,218)" rx="2" ry="2" />
+<text  x="117.98" y="495.5" ></text>
+</g>
+<g >
+<title>JvmtiSampledObjectAllocEventCollector::~JvmtiSampledObjectAllocEventCollector (1 samples, 0.02%)</title><rect x="1056.8" y="469" width="0.2" height="15.0" fill="rgb(202,202,59)" rx="2" ry="2" />
+<text  x="1059.76" y="479.5" ></text>
+</g>
+<g >
+<title>one/nio/util/Utf8.read (11 samples, 0.19%)</title><rect x="1047.9" y="581" width="2.2" height="15.0" fill="rgb(68,217,68)" rx="2" ry="2" />
+<text  x="1050.88" y="591.5" ></text>
+</g>
+<g >
+<title>java/util/HashSet.clear (2 samples, 0.03%)</title><rect x="95.0" y="613" width="0.4" height="15.0" fill="rgb(104,214,214)" rx="2" ry="2" />
+<text  x="97.99" y="623.5" ></text>
+</g>
+<g >
+<title>JvmtiHandshake::execute (1 samples, 0.02%)</title><rect x="826.2" y="277" width="0.2" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="829.21" y="287.5" ></text>
+</g>
+<g >
+<title>java/util/HashMap.putVal (32 samples, 0.55%)</title><rect x="79.6" y="517" width="6.5" height="15.0" fill="rgb(77,225,77)" rx="2" ry="2" />
+<text  x="82.65" y="527.5" ></text>
+</g>
+<g >
+<title>java/nio/ByteBuffer.position (1 samples, 0.02%)</title><rect x="1060.8" y="453" width="0.2" height="15.0" fill="rgb(52,166,166)" rx="2" ry="2" />
+<text  x="1063.80" y="463.5" ></text>
+</g>
+<g >
+<title>MemAllocator::allocate (1 samples, 0.02%)</title><rect x="1049.5" y="437" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="1052.49" y="447.5" ></text>
+</g>
+<g >
+<title>one/nio/net/Session$ArrayQueueItem.write (1 samples, 0.02%)</title><rect x="1189.4" y="549" width="0.2" height="15.0" fill="rgb(56,170,170)" rx="2" ry="2" />
+<text  x="1192.39" y="559.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/MemorySessionImpl.createHeap (1 samples, 0.02%)</title><rect x="1044.6" y="469" width="0.2" height="15.0" fill="rgb(81,193,193)" rx="2" ry="2" />
+<text  x="1047.64" y="479.5" ></text>
+</g>
+<g >
+<title>ru/vk/itmo/test/reference/dao/ReferenceDao.get (1,078 samples, 18.44%)</title><rect x="826.8" y="517" width="217.6" height="15.0" fill="rgb(55,169,169)" rx="2" ry="2" />
+<text  x="829.81" y="527.5" >ru/vk/itmo/test/reference/da..</text>
+</g>
+<g >
+<title>java/util/LinkedList.addLast (1 samples, 0.02%)</title><rect x="100.0" y="581" width="0.2" height="15.0" fill="rgb(89,201,201)" rx="2" ry="2" />
+<text  x="103.04" y="591.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketChannelImpl.write (1 samples, 0.02%)</title><rect x="1189.4" y="517" width="0.2" height="15.0" fill="rgb(77,190,190)" rx="2" ry="2" />
+<text  x="1192.39" y="527.5" ></text>
+</g>
+<g >
+<title>java/util/concurrent/locks/ReentrantLock.lock (31 samples, 0.53%)</title><rect x="123.5" y="421" width="6.2" height="15.0" fill="rgb(106,216,216)" rx="2" ry="2" />
+<text  x="126.46" y="431.5" ></text>
+</g>
+<g >
+<title>JvmtiExport::post_sampled_object_alloc (1 samples, 0.02%)</title><rect x="1049.5" y="373" width="0.2" height="15.0" fill="rgb(194,194,57)" rx="2" ry="2" />
+<text  x="1052.49" y="383.5" ></text>
+</g>
+<g >
+<title>java/lang/Thread.terminatingThreadLocals (1 samples, 0.02%)</title><rect x="1189.6" y="421" width="0.2" height="15.0" fill="rgb(104,214,214)" rx="2" ry="2" />
+<text  x="1192.60" y="431.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/Util.getTemporaryDirectBuffer (1 samples, 0.02%)</title><rect x="1186.6" y="517" width="0.2" height="15.0" fill="rgb(106,216,216)" rx="2" ry="2" />
+<text  x="1189.57" y="527.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl$$Lambda.0x000000f0010a7b40.apply (1 samples, 0.02%)</title><rect x="826.2" y="501" width="0.2" height="15.0" fill="rgb(60,174,174)" rx="2" ry="2" />
+<text  x="829.21" y="511.5" ></text>
+</g>
+<g >
+<title>ru/vk/itmo/test/solution/HttpServerImpl.get (1,138 samples, 19.47%)</title><rect x="815.1" y="549" width="229.7" height="15.0" fill="rgb(75,223,75)" rx="2" ry="2" />
+<text  x="818.11" y="559.5" >ru/vk/itmo/test/solution/HttpS..</text>
+</g>
+<g >
+<title>java/util/concurrent/atomic/LongAdder.add (1 samples, 0.02%)</title><rect x="809.9" y="501" width="0.2" height="15.0" fill="rgb(72,185,185)" rx="2" ry="2" />
+<text  x="812.86" y="511.5" ></text>
+</g>
+<g >
+<title>WallClock::signalHandler (1 samples, 0.02%)</title><rect x="1186.2" y="421" width="0.2" height="15.0" fill="rgb(219,219,66)" rx="2" ry="2" />
+<text  x="1189.16" y="431.5" ></text>
+</g>
+<g >
+<title>MemAllocator::allocate (1 samples, 0.02%)</title><rect x="1046.7" y="533" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="1049.66" y="543.5" ></text>
+</g>
+<g >
+<title>java/lang/System$1.getCarrierThreadLocal (1 samples, 0.02%)</title><rect x="1189.6" y="485" width="0.2" height="15.0" fill="rgb(101,212,212)" rx="2" ry="2" />
+<text  x="1192.60" y="495.5" ></text>
+</g>
+<g >
+<title>MemAllocator::allocate (1 samples, 0.02%)</title><rect x="1044.6" y="405" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="1047.64" y="415.5" ></text>
+</g>
+<g >
+<title>java/lang/System$1.getCarrierThreadLocal (1 samples, 0.02%)</title><rect x="1186.6" y="485" width="0.2" height="15.0" fill="rgb(101,212,212)" rx="2" ry="2" />
+<text  x="1189.57" y="495.5" ></text>
+</g>
+<g >
+<title>java/util/HashSet.iterator (6 samples, 0.10%)</title><rect x="15.5" y="597" width="1.2" height="15.0" fill="rgb(52,167,167)" rx="2" ry="2" />
+<text  x="18.45" y="607.5" ></text>
+</g>
+<g >
+<title>JvmtiObjectAllocEventCollector::generate_call_for_allocated (1 samples, 0.02%)</title><rect x="1049.5" y="389" width="0.2" height="15.0" fill="rgb(199,199,58)" rx="2" ry="2" />
+<text  x="1052.49" y="399.5" ></text>
+</g>
+<g >
+<title>Java_sun_nio_ch_EPoll_wait (213 samples, 3.64%)</title><rect x="36.2" y="565" width="43.0" height="15.0" fill="rgb(224,85,85)" rx="2" ry="2" />
+<text  x="39.24" y="575.5" >Java..</text>
+</g>
+<g >
+<title>C2 Runtime new_array (1 samples, 0.02%)</title><rect x="1056.8" y="549" width="0.2" height="15.0" fill="rgb(206,59,59)" rx="2" ry="2" />
+<text  x="1059.76" y="559.5" ></text>
+</g>
+<g >
+<title>GetStackTraceClosure::do_thread (1 samples, 0.02%)</title><rect x="1056.8" y="325" width="0.2" height="15.0" fill="rgb(190,190,55)" rx="2" ry="2" />
+<text  x="1059.76" y="335.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketChannelImpl.implRead (1 samples, 0.02%)</title><rect x="1189.6" y="565" width="0.2" height="15.0" fill="rgb(109,219,219)" rx="2" ry="2" />
+<text  x="1192.60" y="575.5" ></text>
+</g>
+<g >
+<title>os::javaTimeMillis (12 samples, 0.21%)</title><rect x="1187.0" y="629" width="2.4" height="15.0" fill="rgb(207,207,61)" rx="2" ry="2" />
+<text  x="1189.97" y="639.5" ></text>
+</g>
+<g >
+<title>java/lang/foreign/MemorySegment.ofArray (2 samples, 0.03%)</title><rect x="1044.4" y="501" width="0.4" height="15.0" fill="rgb(66,180,180)" rx="2" ry="2" />
+<text  x="1047.44" y="511.5" ></text>
+</g>
+<g >
+<title>ScopeDesc::ScopeDesc (2 samples, 0.03%)</title><rect x="108.3" y="133" width="0.4" height="15.0" fill="rgb(200,200,59)" rx="2" ry="2" />
+<text  x="111.32" y="143.5" ></text>
+</g>
+<g >
+<title>MemAllocator::Allocation::notify_allocation_jvmti_sampler (1 samples, 0.02%)</title><rect x="1056.8" y="485" width="0.2" height="15.0" fill="rgb(220,220,66)" rx="2" ry="2" />
+<text  x="1059.76" y="495.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketChannelImpl.write (3,396 samples, 58.10%)</title><rect x="123.5" y="453" width="685.5" height="15.0" fill="rgb(77,190,190)" rx="2" ry="2" />
+<text  x="126.46" y="463.5" >sun/nio/ch/SocketChannelImpl.write</text>
+</g>
+<g >
+<title>TypeArrayKlass::allocate_common (1 samples, 0.02%)</title><rect x="826.2" y="437" width="0.2" height="15.0" fill="rgb(175,175,50)" rx="2" ry="2" />
+<text  x="829.21" y="447.5" ></text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1 (1 samples, 0.02%)</title><rect x="1045.9" y="389" width="0.2" height="15.0" fill="rgb(237,105,105)" rx="2" ry="2" />
+<text  x="1048.86" y="399.5" ></text>
+</g>
+<g >
+<title>InstanceKlass::allocate_instance (1 samples, 0.02%)</title><rect x="1049.5" y="453" width="0.2" height="15.0" fill="rgb(208,208,62)" rx="2" ry="2" />
+<text  x="1052.49" y="463.5" ></text>
+</g>
+<g >
+<title>java/lang/invoke/LambdaForm$MH.0x000000f0010c1400.invokeExact_MT (2 samples, 0.03%)</title><rect x="1049.5" y="533" width="0.4" height="15.0" fill="rgb(65,179,179)" rx="2" ry="2" />
+<text  x="1052.49" y="543.5" ></text>
+</g>
+<g >
+<title>MemAllocator::Allocation::notify_allocation_jvmti_sampler (1 samples, 0.02%)</title><rect x="826.6" y="437" width="0.2" height="15.0" fill="rgb(220,220,66)" rx="2" ry="2" />
+<text  x="829.61" y="447.5" ></text>
+</g>
+<g >
+<title>MemAllocator::mem_allocate (1 samples, 0.02%)</title><rect x="1045.9" y="453" width="0.2" height="15.0" fill="rgb(199,199,59)" rx="2" ry="2" />
+<text  x="1048.86" y="463.5" ></text>
+</g>
+<g >
+<title>one/nio/http/Request.getHeader (2 samples, 0.03%)</title><rect x="809.0" y="533" width="0.5" height="15.0" fill="rgb(87,199,199)" rx="2" ry="2" />
+<text  x="812.05" y="543.5" ></text>
+</g>
+<g >
+<title>JvmtiEnv::GetStackTrace (1 samples, 0.02%)</title><rect x="1049.5" y="309" width="0.2" height="15.0" fill="rgb(194,194,57)" rx="2" ry="2" />
+<text  x="1052.49" y="319.5" ></text>
+</g>
+<g >
+<title>GetStackTraceClosure::do_thread (2 samples, 0.03%)</title><rect x="108.3" y="261" width="0.4" height="15.0" fill="rgb(190,190,55)" rx="2" ry="2" />
+<text  x="111.32" y="271.5" ></text>
+</g>
+<g >
+<title>Profiler::recordSample (1 samples, 0.02%)</title><rect x="826.4" y="373" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="829.41" y="383.5" ></text>
+</g>
+<g >
+<title>InstanceKlass::allocate_objArray (1 samples, 0.02%)</title><rect x="826.6" y="469" width="0.2" height="15.0" fill="rgb(180,180,51)" rx="2" ry="2" />
+<text  x="829.61" y="479.5" ></text>
+</g>
+<g >
+<title>java/nio/HeapByteBuffer.put (16 samples, 0.27%)</title><rect x="1057.8" y="517" width="3.2" height="15.0" fill="rgb(76,189,189)" rx="2" ry="2" />
+<text  x="1060.77" y="527.5" ></text>
+</g>
+<g >
+<title>JvmtiExport::post_sampled_object_alloc (1 samples, 0.02%)</title><rect x="1046.9" y="453" width="0.2" height="15.0" fill="rgb(194,194,57)" rx="2" ry="2" />
+<text  x="1049.87" y="463.5" ></text>
+</g>
+<g >
+<title>one/nio/server/SelectorThread.run (5,838 samples, 99.88%)</title><rect x="10.8" y="661" width="1178.6" height="15.0" fill="rgb(91,238,91)" rx="2" ry="2" />
+<text  x="13.81" y="671.5" >one/nio/server/SelectorThread.run</text>
+</g>
+<g >
+<title>__clock_gettime (1 samples, 0.02%)</title><rect x="10.6" y="629" width="0.2" height="15.0" fill="rgb(234,99,99)" rx="2" ry="2" />
+<text  x="13.61" y="639.5" ></text>
+</g>
+<g >
+<title>ObjectSampler::recordAllocation (1 samples, 0.02%)</title><rect x="1046.7" y="453" width="0.2" height="15.0" fill="rgb(209,209,62)" rx="2" ry="2" />
+<text  x="1049.66" y="463.5" ></text>
+</g>
+<g >
+<title>jvmti_GetStackTrace (1 samples, 0.02%)</title><rect x="826.2" y="309" width="0.2" height="15.0" fill="rgb(216,74,74)" rx="2" ry="2" />
+<text  x="829.21" y="319.5" ></text>
+</g>
+<g >
+<title>one/nio/net/JavaSelector.registerPendingSessions (2 samples, 0.03%)</title><rect x="16.7" y="629" width="0.4" height="15.0" fill="rgb(86,198,198)" rx="2" ry="2" />
+<text  x="19.66" y="639.5" ></text>
+</g>
+<g >
+<title>__clock_gettime (24 samples, 0.41%)</title><rect x="124.5" y="389" width="4.8" height="15.0" fill="rgb(234,99,99)" rx="2" ry="2" />
+<text  x="127.47" y="399.5" ></text>
+</g>
+<g >
+<title>jshort_disjoint_arraycopy (4 samples, 0.07%)</title><rect x="133.1" y="357" width="0.9" height="15.0" fill="rgb(202,53,53)" rx="2" ry="2" />
+<text  x="136.15" y="367.5" ></text>
+</g>
+<g >
+<title>frame::real_sender (1 samples, 0.02%)</title><rect x="1056.8" y="229" width="0.2" height="15.0" fill="rgb(189,189,55)" rx="2" ry="2" />
+<text  x="1059.76" y="239.5" ></text>
+</g>
+<g >
+<title>ObjectSampler::recordAllocation (1 samples, 0.02%)</title><rect x="826.4" y="389" width="0.2" height="15.0" fill="rgb(209,209,62)" rx="2" ry="2" />
+<text  x="829.41" y="399.5" ></text>
+</g>
+<g >
+<title>one/nio/net/JavaSocket.read (1 samples, 0.02%)</title><rect x="1189.6" y="597" width="0.2" height="15.0" fill="rgb(86,198,198)" rx="2" ry="2" />
+<text  x="1192.60" y="607.5" ></text>
+</g>
+<g >
+<title>JvmtiSampledObjectAllocEventCollector::~JvmtiSampledObjectAllocEventCollector (1 samples, 0.02%)</title><rect x="1046.9" y="485" width="0.2" height="15.0" fill="rgb(202,202,59)" rx="2" ry="2" />
+<text  x="1049.87" y="495.5" ></text>
+</g>
+<g >
+<title>java/lang/StringLatin1.newString (2 samples, 0.03%)</title><rect x="1045.7" y="533" width="0.4" height="15.0" fill="rgb(69,183,183)" rx="2" ry="2" />
+<text  x="1048.65" y="543.5" ></text>
+</g>
+<g >
+<title>OptoRuntime::new_array_C (1 samples, 0.02%)</title><rect x="1046.9" y="549" width="0.2" height="15.0" fill="rgb(206,206,61)" rx="2" ry="2" />
+<text  x="1049.87" y="559.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/Util.unwrapIfAlignedSlice (2 samples, 0.03%)</title><rect x="808.6" y="373" width="0.4" height="15.0" fill="rgb(101,211,211)" rx="2" ry="2" />
+<text  x="811.64" y="383.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketChannelImpl.implWrite (1 samples, 0.02%)</title><rect x="1189.4" y="501" width="0.2" height="15.0" fill="rgb(81,193,193)" rx="2" ry="2" />
+<text  x="1192.39" y="511.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/IOUtil.write (3,365 samples, 57.57%)</title><rect x="129.7" y="405" width="679.3" height="15.0" fill="rgb(52,167,167)" rx="2" ry="2" />
+<text  x="132.72" y="415.5" >sun/nio/ch/IOUtil.write</text>
+</g>
+<g >
+<title>OptoRuntime::new_instance_C (1 samples, 0.02%)</title><rect x="1044.6" y="437" width="0.2" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="1047.64" y="447.5" ></text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.sendResponse (3,500 samples, 59.88%)</title><rect x="103.5" y="549" width="706.6" height="15.0" fill="rgb(108,218,218)" rx="2" ry="2" />
+<text  x="106.47" y="559.5" >one/nio/http/HttpSession.sendResponse</text>
+</g>
+<g >
+<title>ru/vk/itmo/test/reference/dao/ReferenceDao.get (1,078 samples, 18.44%)</title><rect x="826.8" y="533" width="217.6" height="15.0" fill="rgb(55,169,169)" rx="2" ry="2" />
+<text  x="829.81" y="543.5" >ru/vk/itmo/test/reference/da..</text>
+</g>
+<g >
+<title>nmethod::scope_desc_at (1 samples, 0.02%)</title><rect x="826.2" y="133" width="0.2" height="15.0" fill="rgb(228,228,69)" rx="2" ry="2" />
+<text  x="829.21" y="143.5" ></text>
+</g>
+<g >
+<title>one/nio/http/Request.&lt;init&gt; (5 samples, 0.09%)</title><rect x="1046.9" y="581" width="1.0" height="15.0" fill="rgb(77,189,189)" rx="2" ry="2" />
+<text  x="1049.87" y="591.5" ></text>
+</g>
+<g >
+<title>GetStackTraceClosure::do_thread (1 samples, 0.02%)</title><rect x="1045.7" y="293" width="0.2" height="15.0" fill="rgb(190,190,55)" rx="2" ry="2" />
+<text  x="1048.65" y="303.5" ></text>
+</g>
+<g >
+<title>one/nio/util/Utf8.toAsciiString (10 samples, 0.17%)</title><rect x="1048.1" y="549" width="2.0" height="15.0" fill="rgb(88,200,200)" rx="2" ry="2" />
+<text  x="1051.08" y="559.5" ></text>
+</g>
+<g >
+<title>Buffer::putVar64 (1 samples, 0.02%)</title><rect x="826.6" y="341" width="0.2" height="15.0" fill="rgb(217,217,65)" rx="2" ry="2" />
+<text  x="829.61" y="351.5" ></text>
+</g>
+<g >
+<title>Profiler::recordSample (2 samples, 0.03%)</title><rect x="810.9" y="325" width="0.4" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="813.87" y="335.5" ></text>
+</g>
+<g >
+<title>Profiler::recordSample (1 samples, 0.02%)</title><rect x="1049.5" y="341" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="1052.49" y="351.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SelectionKeyImpl.translateAndSetReadyOps (2 samples, 0.03%)</title><rect x="86.1" y="549" width="0.4" height="15.0" fill="rgb(79,192,192)" rx="2" ry="2" />
+<text  x="89.11" y="559.5" ></text>
+</g>
+<g >
+<title>WallClock::signalHandler (2 samples, 0.03%)</title><rect x="10.2" y="645" width="0.4" height="15.0" fill="rgb(219,219,66)" rx="2" ry="2" />
+<text  x="13.20" y="655.5" ></text>
+</g>
+<g >
+<title>one/nio/util/Utf8.read (10 samples, 0.17%)</title><rect x="1048.1" y="565" width="2.0" height="15.0" fill="rgb(76,189,189)" rx="2" ry="2" />
+<text  x="1051.08" y="575.5" ></text>
+</g>
+<g >
+<title>jvmti_GetStackTrace (2 samples, 0.03%)</title><rect x="108.3" y="325" width="0.4" height="15.0" fill="rgb(216,74,74)" rx="2" ry="2" />
+<text  x="111.32" y="335.5" ></text>
+</g>
+<g >
+<title>Java_sun_nio_ch_SocketDispatcher_read0 (1 samples, 0.02%)</title><rect x="1189.4" y="613" width="0.2" height="15.0" fill="rgb(202,54,54)" rx="2" ry="2" />
+<text  x="1192.39" y="623.5" ></text>
+</g>
+<g >
+<title>JvmtiSampledObjectAllocEventCollector::~JvmtiSampledObjectAllocEventCollector (1 samples, 0.02%)</title><rect x="1045.7" y="437" width="0.2" height="15.0" fill="rgb(202,202,59)" rx="2" ry="2" />
+<text  x="1048.65" y="447.5" ></text>
+</g>
+<g >
+<title>one/nio/util/Utf8.startsWith (4 samples, 0.07%)</title><rect x="1050.1" y="581" width="0.8" height="15.0" fill="rgb(71,220,71)" rx="2" ry="2" />
+<text  x="1053.10" y="591.5" ></text>
+</g>
+<g >
+<title>JvmtiExport::post_sampled_object_alloc (1 samples, 0.02%)</title><rect x="826.6" y="389" width="0.2" height="15.0" fill="rgb(194,194,57)" rx="2" ry="2" />
+<text  x="829.61" y="399.5" ></text>
+</g>
+<g >
+<title>java/lang/String.isLatin1 (2 samples, 0.03%)</title><rect x="1047.5" y="549" width="0.4" height="15.0" fill="rgb(54,168,168)" rx="2" ry="2" />
+<text  x="1050.47" y="559.5" ></text>
+</g>
+<g >
+<title>JvmtiHandshake::execute (1 samples, 0.02%)</title><rect x="1056.8" y="357" width="0.2" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="1059.76" y="367.5" ></text>
+</g>
+<g >
+<title>MemAllocator::allocate (2 samples, 0.03%)</title><rect x="810.9" y="421" width="0.4" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="813.87" y="431.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SelectorImpl.processReadyEvents (35 samples, 0.60%)</title><rect x="79.4" y="565" width="7.1" height="15.0" fill="rgb(63,177,177)" rx="2" ry="2" />
+<text  x="82.45" y="575.5" ></text>
+</g>
+<g >
+<title>ObjectSampler::recordAllocation (1 samples, 0.02%)</title><rect x="1049.5" y="357" width="0.2" height="15.0" fill="rgb(209,209,62)" rx="2" ry="2" />
+<text  x="1052.49" y="367.5" ></text>
+</g>
+<g >
+<title>Buffer::putVar64 (1 samples, 0.02%)</title><rect x="826.4" y="357" width="0.2" height="15.0" fill="rgb(217,217,65)" rx="2" ry="2" />
+<text  x="829.41" y="367.5" ></text>
+</g>
+<g >
+<title>JvmtiExport::post_sampled_object_alloc (1 samples, 0.02%)</title><rect x="826.4" y="405" width="0.2" height="15.0" fill="rgb(194,194,57)" rx="2" ry="2" />
+<text  x="829.41" y="415.5" ></text>
+</g>
+<g >
+<title>jdk/internal/misc/ScopedMemoryAccess.copyMemoryInternal (14 samples, 0.24%)</title><rect x="1058.0" y="453" width="2.8" height="15.0" fill="rgb(78,191,191)" rx="2" ry="2" />
+<text  x="1060.97" y="463.5" ></text>
+</g>
+<g >
+<title>java/lang/StringLatin1.newString (4 samples, 0.07%)</title><rect x="810.9" y="485" width="0.8" height="15.0" fill="rgb(69,183,183)" rx="2" ry="2" />
+<text  x="813.87" y="495.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/IOUtil.read (1 samples, 0.02%)</title><rect x="1189.6" y="533" width="0.2" height="15.0" fill="rgb(80,193,193)" rx="2" ry="2" />
+<text  x="1192.60" y="543.5" ></text>
+</g>
+<g >
+<title>java/nio/Buffer$2.getBufferAddress (1 samples, 0.02%)</title><rect x="1061.2" y="485" width="0.2" height="15.0" fill="rgb(86,198,198)" rx="2" ry="2" />
+<text  x="1064.20" y="495.5" ></text>
+</g>
+<g >
+<title>Profiler::recordSample (1 samples, 0.02%)</title><rect x="1045.7" y="373" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="1048.65" y="383.5" ></text>
+</g>
+<g >
+<title>one/nio/net/Session.write (3,396 samples, 58.10%)</title><rect x="123.5" y="517" width="685.5" height="15.0" fill="rgb(109,254,109)" rx="2" ry="2" />
+<text  x="126.46" y="527.5" >one/nio/net/Session.write</text>
+</g>
+<g >
+<title>compiledVFrame::compiledVFrame (1 samples, 0.02%)</title><rect x="826.2" y="149" width="0.2" height="15.0" fill="rgb(216,216,64)" rx="2" ry="2" />
+<text  x="829.21" y="159.5" ></text>
+</g>
+<g >
+<title>java/util/concurrent/ConcurrentLinkedQueue.poll (2 samples, 0.03%)</title><rect x="16.7" y="613" width="0.4" height="15.0" fill="rgb(55,170,170)" rx="2" ry="2" />
+<text  x="19.66" y="623.5" ></text>
+</g>
+<g >
+<title>JvmtiEnvBase::get_stack_trace (1 samples, 0.02%)</title><rect x="826.2" y="213" width="0.2" height="15.0" fill="rgb(198,198,58)" rx="2" ry="2" />
+<text  x="829.21" y="223.5" ></text>
+</g>
+<g >
+<title>compiledVFrame::sender (1 samples, 0.02%)</title><rect x="1049.5" y="197" width="0.2" height="15.0" fill="rgb(210,210,62)" rx="2" ry="2" />
+<text  x="1052.49" y="207.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketChannelImpl.read (1 samples, 0.02%)</title><rect x="1189.6" y="581" width="0.2" height="15.0" fill="rgb(106,216,216)" rx="2" ry="2" />
+<text  x="1192.60" y="591.5" ></text>
+</g>
+<g >
+<title>java/nio/channels/spi/AbstractInterruptibleChannel.blockedOn (1 samples, 0.02%)</title><rect x="94.8" y="549" width="0.2" height="15.0" fill="rgb(72,185,185)" rx="2" ry="2" />
+<text  x="97.79" y="559.5" ></text>
+</g>
+<g >
+<title>MemAllocator::mem_allocate (1 samples, 0.02%)</title><rect x="13.4" y="549" width="0.2" height="15.0" fill="rgb(199,199,59)" rx="2" ry="2" />
+<text  x="16.43" y="559.5" ></text>
+</g>
+<g >
+<title>java/util/HashMap$HashIterator.nextNode (9 samples, 0.15%)</title><rect x="13.6" y="597" width="1.9" height="15.0" fill="rgb(53,168,168)" rx="2" ry="2" />
+<text  x="16.63" y="607.5" ></text>
+</g>
+<g >
+<title>ru/vk/itmo/test/reference/dao/SSTable.entryBinarySearch (188 samples, 3.22%)</title><rect x="1006.5" y="469" width="37.9" height="15.0" fill="rgb(63,177,177)" rx="2" ry="2" />
+<text  x="1009.49" y="479.5" >ru/..</text>
+</g>
+<g >
+<title>clock_gettime@plt (2 samples, 0.03%)</title><rect x="129.3" y="389" width="0.4" height="15.0" fill="rgb(227,89,89)" rx="2" ry="2" />
+<text  x="132.31" y="399.5" ></text>
+</g>
+<g >
+<title>Java_sun_nio_ch_SocketDispatcher_write0 (3,328 samples, 56.94%)</title><rect x="134.8" y="341" width="671.8" height="15.0" fill="rgb(231,96,96)" rx="2" ry="2" />
+<text  x="137.76" y="351.5" >Java_sun_nio_ch_SocketDispatcher_write0</text>
+</g>
+<g >
+<title>java/util/LinkedHashMap.afterNodeInsertion (17 samples, 0.29%)</title><rect x="82.7" y="501" width="3.4" height="15.0" fill="rgb(57,172,172)" rx="2" ry="2" />
+<text  x="85.68" y="511.5" ></text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (3,312 samples, 56.66%)</title><rect x="136.8" y="293" width="668.6" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="139.78" y="303.5" >/usr/lib/aarch64-linux-gnu/libc.so.6</text>
+</g>
+<g >
+<title>java/lang/String.indexOf (15 samples, 0.26%)</title><rect x="812.1" y="501" width="3.0" height="15.0" fill="rgb(68,181,181)" rx="2" ry="2" />
+<text  x="815.08" y="511.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/IOUtil.writeFromNativeBuffer (3,363 samples, 57.54%)</title><rect x="129.7" y="389" width="678.9" height="15.0" fill="rgb(86,198,198)" rx="2" ry="2" />
+<text  x="132.72" y="399.5" >sun/nio/ch/IOUtil.writeFromNativeBuffer</text>
+</g>
+<g >
+<title>Profiler::recordSample (2 samples, 0.03%)</title><rect x="108.3" y="341" width="0.4" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="111.32" y="351.5" ></text>
+</g>
+<g >
+<title>ScopeDesc::decode_object_values (2 samples, 0.03%)</title><rect x="108.3" y="117" width="0.4" height="15.0" fill="rgb(198,198,58)" rx="2" ry="2" />
+<text  x="111.32" y="127.5" ></text>
+</g>
+<g >
+<title>JvmtiSampledObjectAllocEventCollector::~JvmtiSampledObjectAllocEventCollector (1 samples, 0.02%)</title><rect x="826.2" y="389" width="0.2" height="15.0" fill="rgb(202,202,59)" rx="2" ry="2" />
+<text  x="829.21" y="399.5" ></text>
+</g>
+<g >
+<title>JvmtiHandshake::execute (1 samples, 0.02%)</title><rect x="1045.7" y="309" width="0.2" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="1048.65" y="319.5" ></text>
+</g>
+<g >
+<title>arrayof_jlong_disjoint_arraycopy (1 samples, 0.02%)</title><rect x="131.9" y="357" width="0.2" height="15.0" fill="rgb(234,100,100)" rx="2" ry="2" />
+<text  x="134.94" y="367.5" ></text>
+</g>
+<g >
+<title>InstanceKlass::allocate_instance (2 samples, 0.03%)</title><rect x="810.9" y="437" width="0.4" height="15.0" fill="rgb(208,208,62)" rx="2" ry="2" />
+<text  x="813.87" y="447.5" ></text>
+</g>
+<g >
+<title>java/lang/StringLatin1.indexOfNonWhitespace (54 samples, 0.92%)</title><rect x="815.3" y="501" width="10.9" height="15.0" fill="rgb(64,178,178)" rx="2" ry="2" />
+<text  x="818.31" y="511.5" ></text>
+</g>
+<g >
+<title>JvmtiSampledObjectAllocEventCollector::~JvmtiSampledObjectAllocEventCollector (2 samples, 0.03%)</title><rect x="108.3" y="405" width="0.4" height="15.0" fill="rgb(202,202,59)" rx="2" ry="2" />
+<text  x="111.32" y="415.5" ></text>
+</g>
+<g >
+<title>java/lang/CharacterDataLatin1.equalsIgnoreCase (1 samples, 0.02%)</title><rect x="809.3" y="485" width="0.2" height="15.0" fill="rgb(77,190,190)" rx="2" ry="2" />
+<text  x="812.25" y="495.5" ></text>
+</g>
+<g >
+<title>one/nio/net/JavaSocket.write (3,396 samples, 58.10%)</title><rect x="123.5" y="469" width="685.5" height="15.0" fill="rgb(58,172,172)" rx="2" ry="2" />
+<text  x="126.46" y="479.5" >one/nio/net/JavaSocket.write</text>
+</g>
+<g >
+<title>jdk/internal/misc/CarrierThreadLocal.get (1 samples, 0.02%)</title><rect x="1189.6" y="501" width="0.2" height="15.0" fill="rgb(58,172,172)" rx="2" ry="2" />
+<text  x="1192.60" y="511.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/MappedMemorySegmentImpl.asSlice (887 samples, 15.18%)</title><rect x="827.4" y="469" width="179.1" height="15.0" fill="rgb(70,184,184)" rx="2" ry="2" />
+<text  x="830.42" y="479.5" >jdk/internal/foreign/Ma..</text>
+</g>
+<g >
+<title>unknown (1 samples, 0.02%)</title><rect x="1189.4" y="597" width="0.2" height="15.0" fill="rgb(248,120,120)" rx="2" ry="2" />
+<text  x="1192.39" y="607.5" ></text>
+</g>
+<g >
+<title>copy_byte_f (2 samples, 0.03%)</title><rect x="821.6" y="469" width="0.4" height="15.0" fill="rgb(248,120,120)" rx="2" ry="2" />
+<text  x="824.57" y="479.5" ></text>
+</g>
+<g >
+<title>JvmtiExport::post_sampled_object_alloc (1 samples, 0.02%)</title><rect x="826.2" y="357" width="0.2" height="15.0" fill="rgb(194,194,57)" rx="2" ry="2" />
+<text  x="829.21" y="367.5" ></text>
+</g>
+<g >
+<title>AccessInternal::PostRuntimeDispatch&lt;G1BarrierSet::AccessBarrier&lt;598116ul, G1BarrierSet&gt;, (AccessInternal::BarrierType)2, 598116ul&gt;::oop_access_barrier (1 samples, 0.02%)</title><rect x="108.5" y="37" width="0.2" height="15.0" fill="rgb(201,201,59)" rx="2" ry="2" />
+<text  x="111.52" y="47.5" ></text>
+</g>
+<g >
+<title>TypeArrayKlass::allocate_common (2 samples, 0.03%)</title><rect x="108.3" y="453" width="0.4" height="15.0" fill="rgb(175,175,50)" rx="2" ry="2" />
+<text  x="111.32" y="463.5" ></text>
+</g>
+<g >
+<title>C2 Runtime new_array (1 samples, 0.02%)</title><rect x="826.6" y="501" width="0.2" height="15.0" fill="rgb(206,59,59)" rx="2" ry="2" />
+<text  x="829.61" y="511.5" ></text>
+</g>
+<g >
+<title>java/lang/String.length (1 samples, 0.02%)</title><rect x="809.0" y="501" width="0.3" height="15.0" fill="rgb(109,219,219)" rx="2" ry="2" />
+<text  x="812.05" y="511.5" ></text>
+</g>
+<g >
+<title>one/nio/net/Session.read (1 samples, 0.02%)</title><rect x="1189.6" y="613" width="0.2" height="15.0" fill="rgb(85,197,197)" rx="2" ry="2" />
+<text  x="1192.60" y="623.5" ></text>
+</g>
+<g >
+<title>JvmtiHandshake::execute (1 samples, 0.02%)</title><rect x="1045.7" y="325" width="0.2" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="1048.65" y="335.5" ></text>
+</g>
+<g >
+<title>compiledVFrame::sender (1 samples, 0.02%)</title><rect x="1045.7" y="229" width="0.2" height="15.0" fill="rgb(210,210,62)" rx="2" ry="2" />
+<text  x="1048.65" y="239.5" ></text>
+</g>
+<g >
+<title>OptoRuntime::new_array_C (1 samples, 0.02%)</title><rect x="826.6" y="485" width="0.2" height="15.0" fill="rgb(206,206,61)" rx="2" ry="2" />
+<text  x="829.61" y="495.5" ></text>
+</g>
+<g >
+<title>one/nio/util/Utf8.read (22 samples, 0.38%)</title><rect x="1052.5" y="597" width="4.5" height="15.0" fill="rgb(76,189,189)" rx="2" ry="2" />
+<text  x="1055.52" y="607.5" ></text>
+</g>
+<g >
+<title>MemAllocator::allocate (1 samples, 0.02%)</title><rect x="826.4" y="469" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="829.41" y="479.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SelectorImpl.lockAndDoSelect (310 samples, 5.30%)</title><rect x="32.4" y="613" width="62.6" height="15.0" fill="rgb(61,175,175)" rx="2" ry="2" />
+<text  x="35.41" y="623.5" >sun/ni..</text>
+</g>
+<g >
+<title>java/util/HashMap.put (33 samples, 0.56%)</title><rect x="79.4" y="533" width="6.7" height="15.0" fill="rgb(61,175,175)" rx="2" ry="2" />
+<text  x="82.45" y="543.5" ></text>
+</g>
+<g >
+<title>vframe::sender (1 samples, 0.02%)</title><rect x="826.2" y="165" width="0.2" height="15.0" fill="rgb(205,205,61)" rx="2" ry="2" />
+<text  x="829.21" y="175.5" ></text>
+</g>
+<g >
+<title>C2 Runtime new_instance (1 samples, 0.02%)</title><rect x="826.4" y="517" width="0.2" height="15.0" fill="rgb(203,55,55)" rx="2" ry="2" />
+<text  x="829.41" y="527.5" ></text>
+</g>
+<g >
+<title>InstanceKlass::allocate_objArray (1 samples, 0.02%)</title><rect x="13.4" y="581" width="0.2" height="15.0" fill="rgb(180,180,51)" rx="2" ry="2" />
+<text  x="16.43" y="591.5" ></text>
+</g>
+<g >
+<title>Profiler::recordSample (1 samples, 0.02%)</title><rect x="1056.8" y="405" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="1059.76" y="415.5" ></text>
+</g>
+<g >
+<title>MemAllocator::Allocation::notify_allocation_jvmti_sampler (2 samples, 0.03%)</title><rect x="108.3" y="421" width="0.4" height="15.0" fill="rgb(220,220,66)" rx="2" ry="2" />
+<text  x="111.32" y="431.5" ></text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (2 samples, 0.03%)</title><rect x="78.6" y="517" width="0.4" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="81.64" y="527.5" ></text>
+</g>
+<g >
+<title>C2 Runtime new_instance (2 samples, 0.03%)</title><rect x="810.9" y="469" width="0.4" height="15.0" fill="rgb(203,55,55)" rx="2" ry="2" />
+<text  x="813.87" y="479.5" ></text>
+</g>
+<g >
+<title>JvmtiSampledObjectAllocEventCollector::~JvmtiSampledObjectAllocEventCollector (1 samples, 0.02%)</title><rect x="1046.7" y="501" width="0.2" height="15.0" fill="rgb(202,202,59)" rx="2" ry="2" />
+<text  x="1049.66" y="511.5" ></text>
+</g>
+<g >
+<title>zero_blocks (12 samples, 0.21%)</title><rect x="121.0" y="501" width="2.5" height="15.0" fill="rgb(232,97,97)" rx="2" ry="2" />
+<text  x="124.04" y="511.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/EPoll.wait (216 samples, 3.70%)</title><rect x="35.6" y="581" width="43.6" height="15.0" fill="rgb(96,242,96)" rx="2" ry="2" />
+<text  x="38.64" y="591.5" >sun/..</text>
+</g>
+<g >
+<title>one/nio/net/Session.process (1 samples, 0.02%)</title><rect x="1189.6" y="645" width="0.2" height="15.0" fill="rgb(86,233,86)" rx="2" ry="2" />
+<text  x="1192.60" y="655.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/Util.offerFirstTemporaryDirectBuffer (1 samples, 0.02%)</title><rect x="1186.8" y="517" width="0.2" height="15.0" fill="rgb(87,199,199)" rx="2" ry="2" />
+<text  x="1189.77" y="527.5" ></text>
+</g>
+<g >
+<title>one/nio/net/Session.write (3,396 samples, 58.10%)</title><rect x="123.5" y="501" width="685.5" height="15.0" fill="rgb(57,171,171)" rx="2" ry="2" />
+<text  x="126.46" y="511.5" >one/nio/net/Session.write</text>
+</g>
+<g >
+<title>jdk/internal/misc/Unsafe.checkOffset (1 samples, 0.02%)</title><rect x="1059.2" y="373" width="0.2" height="15.0" fill="rgb(58,207,58)" rx="2" ry="2" />
+<text  x="1062.18" y="383.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SelectorImpl.select (310 samples, 5.30%)</title><rect x="32.4" y="629" width="62.6" height="15.0" fill="rgb(87,199,199)" rx="2" ry="2" />
+<text  x="35.41" y="639.5" >sun/ni..</text>
+</g>
+<g >
+<title>InstanceKlass::allocate_instance (1 samples, 0.02%)</title><rect x="1046.7" y="549" width="0.2" height="15.0" fill="rgb(208,208,62)" rx="2" ry="2" />
+<text  x="1049.66" y="559.5" ></text>
+</g>
+<g >
+<title>jshort_disjoint_arraycopy (3 samples, 0.05%)</title><rect x="822.6" y="485" width="0.6" height="15.0" fill="rgb(202,53,53)" rx="2" ry="2" />
+<text  x="825.57" y="495.5" ></text>
+</g>
+<g >
+<title>fdval (2 samples, 0.03%)</title><rect x="806.2" y="325" width="0.4" height="15.0" fill="rgb(218,77,77)" rx="2" ry="2" />
+<text  x="809.22" y="335.5" ></text>
+</g>
+<g >
+<title>java/lang/ThreadLocal.getMap (1 samples, 0.02%)</title><rect x="1189.6" y="437" width="0.2" height="15.0" fill="rgb(62,176,176)" rx="2" ry="2" />
+<text  x="1192.60" y="447.5" ></text>
+</g>
+<g >
+<title>ObjectSampler::recordAllocation (1 samples, 0.02%)</title><rect x="826.6" y="373" width="0.2" height="15.0" fill="rgb(209,209,62)" rx="2" ry="2" />
+<text  x="829.61" y="383.5" ></text>
+</g>
+<g >
+<title>jdk/internal/util/ArraysSupport.mismatch (2 samples, 0.03%)</title><rect x="810.5" y="501" width="0.4" height="15.0" fill="rgb(52,167,167)" rx="2" ry="2" />
+<text  x="813.46" y="511.5" ></text>
+</g>
+<g >
+<title>OptoRuntime::new_array_C (1 samples, 0.02%)</title><rect x="1056.8" y="533" width="0.2" height="15.0" fill="rgb(206,206,61)" rx="2" ry="2" />
+<text  x="1059.76" y="543.5" ></text>
+</g>
+<g >
+<title>syscall (1 samples, 0.02%)</title><rect x="1046.7" y="421" width="0.2" height="15.0" fill="rgb(232,97,97)" rx="2" ry="2" />
+<text  x="1049.66" y="431.5" ></text>
+</g>
+<g >
+<title>JvmtiSampledObjectAllocEventCollector::~JvmtiSampledObjectAllocEventCollector (2 samples, 0.03%)</title><rect x="810.9" y="389" width="0.4" height="15.0" fill="rgb(202,202,59)" rx="2" ry="2" />
+<text  x="813.87" y="399.5" ></text>
+</g>
+<g >
+<title>jbyte_disjoint_arraycopy (2 samples, 0.03%)</title><rect x="811.3" y="453" width="0.4" height="15.0" fill="rgb(203,55,55)" rx="2" ry="2" />
+<text  x="814.27" y="463.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/Util.offerFirstTemporaryDirectBuffer (2 samples, 0.03%)</title><rect x="808.6" y="389" width="0.4" height="15.0" fill="rgb(87,199,199)" rx="2" ry="2" />
+<text  x="811.64" y="399.5" ></text>
+</g>
+<g >
+<title>JvmtiExport::post_sampled_object_alloc (1 samples, 0.02%)</title><rect x="1046.7" y="469" width="0.2" height="15.0" fill="rgb(194,194,57)" rx="2" ry="2" />
+<text  x="1049.66" y="479.5" ></text>
+</g>
+<g >
+<title>one/nio/util/URLEncoder.decode (17 samples, 0.29%)</title><rect x="811.7" y="517" width="3.4" height="15.0" fill="rgb(80,227,80)" rx="2" ry="2" />
+<text  x="814.67" y="527.5" ></text>
+</g>
+<g >
+<title>java/lang/invoke/DirectMethodHandle.allocateInstance (2 samples, 0.03%)</title><rect x="1049.5" y="501" width="0.4" height="15.0" fill="rgb(73,186,186)" rx="2" ry="2" />
+<text  x="1052.49" y="511.5" ></text>
+</g>
+<g >
+<title>MemAllocator::mem_allocate (1 samples, 0.02%)</title><rect x="1044.6" y="389" width="0.2" height="15.0" fill="rgb(199,199,59)" rx="2" ry="2" />
+<text  x="1047.64" y="399.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/EPollSelectorImpl.processUpdateQueue (41 samples, 0.70%)</title><rect x="86.5" y="581" width="8.3" height="15.0" fill="rgb(108,218,218)" rx="2" ry="2" />
+<text  x="89.51" y="591.5" ></text>
+</g>
+<g >
+<title>JvmtiSampledObjectAllocEventCollector::~JvmtiSampledObjectAllocEventCollector (1 samples, 0.02%)</title><rect x="826.6" y="421" width="0.2" height="15.0" fill="rgb(202,202,59)" rx="2" ry="2" />
+<text  x="829.61" y="431.5" ></text>
+</g>
+<g >
+<title>C2 Runtime new_array (1 samples, 0.02%)</title><rect x="826.2" y="469" width="0.2" height="15.0" fill="rgb(206,59,59)" rx="2" ry="2" />
+<text  x="829.21" y="479.5" ></text>
+</g>
+<g >
+<title>one/nio/net/Session.process (5,419 samples, 92.71%)</title><rect x="95.4" y="645" width="1094.0" height="15.0" fill="rgb(86,233,86)" rx="2" ry="2" />
+<text  x="98.40" y="655.5" >one/nio/net/Session.process</text>
+</g>
+<g >
+<title>InstanceKlass::allocate_instance (1 samples, 0.02%)</title><rect x="1044.6" y="421" width="0.2" height="15.0" fill="rgb(208,208,62)" rx="2" ry="2" />
+<text  x="1047.64" y="431.5" ></text>
+</g>
+<g >
+<title>JvmtiSampledObjectAllocEventCollector::~JvmtiSampledObjectAllocEventCollector (1 samples, 0.02%)</title><rect x="1049.5" y="405" width="0.2" height="15.0" fill="rgb(202,202,59)" rx="2" ry="2" />
+<text  x="1052.49" y="415.5" ></text>
+</g>
+<g >
+<title>RegisterMap::RegisterMap (1 samples, 0.02%)</title><rect x="1045.7" y="197" width="0.2" height="15.0" fill="rgb(175,175,50)" rx="2" ry="2" />
+<text  x="1048.65" y="207.5" ></text>
+</g>
+<g >
+<title>java/nio/Buffer.remaining (1 samples, 0.02%)</title><rect x="1057.6" y="517" width="0.2" height="15.0" fill="rgb(68,182,182)" rx="2" ry="2" />
+<text  x="1060.57" y="527.5" ></text>
+</g>
+<g >
+<title>nmethod::scope_desc_at (2 samples, 0.03%)</title><rect x="108.3" y="149" width="0.4" height="15.0" fill="rgb(228,228,69)" rx="2" ry="2" />
+<text  x="111.32" y="159.5" ></text>
+</g>
+<g >
+<title>OptoRuntime::new_instance_C (2 samples, 0.03%)</title><rect x="1045.7" y="501" width="0.4" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="1048.65" y="511.5" ></text>
+</g>
+<g >
+<title>JvmtiHandshake::execute (1 samples, 0.02%)</title><rect x="826.2" y="261" width="0.2" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="829.21" y="271.5" ></text>
+</g>
+<g >
+<title>JvmtiEnv::GetStackTrace (1 samples, 0.02%)</title><rect x="826.2" y="293" width="0.2" height="15.0" fill="rgb(194,194,57)" rx="2" ry="2" />
+<text  x="829.21" y="303.5" ></text>
+</g>
+<g >
+<title>java/nio/ByteBuffer.putBuffer (14 samples, 0.24%)</title><rect x="1058.0" y="485" width="2.8" height="15.0" fill="rgb(51,166,166)" rx="2" ry="2" />
+<text  x="1060.97" y="495.5" ></text>
+</g>
+<g >
+<title>ObjectSampler::recordAllocation (1 samples, 0.02%)</title><rect x="1046.9" y="437" width="0.2" height="15.0" fill="rgb(209,209,62)" rx="2" ry="2" />
+<text  x="1049.87" y="447.5" ></text>
+</g>
+<g >
+<title>JvmtiObjectAllocEventCollector::generate_call_for_allocated (1 samples, 0.02%)</title><rect x="826.2" y="373" width="0.2" height="15.0" fill="rgb(199,199,58)" rx="2" ry="2" />
+<text  x="829.21" y="383.5" ></text>
+</g>
+<g >
+<title>java/lang/String.substring (4 samples, 0.07%)</title><rect x="810.9" y="517" width="0.8" height="15.0" fill="rgb(88,200,200)" rx="2" ry="2" />
+<text  x="813.87" y="527.5" ></text>
+</g>
+<g >
+<title>unsafe_arraycopy (1 samples, 0.02%)</title><rect x="823.2" y="485" width="0.2" height="15.0" fill="rgb(230,95,95)" rx="2" ry="2" />
+<text  x="826.18" y="495.5" ></text>
+</g>
+<g >
+<title>OptoRuntime::new_array_C (2 samples, 0.03%)</title><rect x="108.3" y="469" width="0.4" height="15.0" fill="rgb(206,206,61)" rx="2" ry="2" />
+<text  x="111.32" y="479.5" ></text>
+</g>
+<g >
+<title>MemAllocator::Allocation::notify_allocation_jvmti_sampler (1 samples, 0.02%)</title><rect x="1049.5" y="421" width="0.2" height="15.0" fill="rgb(220,220,66)" rx="2" ry="2" />
+<text  x="1052.49" y="431.5" ></text>
+</g>
+<g >
+<title>one/nio/http/Response.ok (2 samples, 0.03%)</title><rect x="826.4" y="533" width="0.4" height="15.0" fill="rgb(62,176,176)" rx="2" ry="2" />
+<text  x="829.41" y="543.5" ></text>
+</g>
+<g >
+<title>java/nio/ByteBuffer.put (16 samples, 0.27%)</title><rect x="1057.8" y="501" width="3.2" height="15.0" fill="rgb(98,209,209)" rx="2" ry="2" />
+<text  x="1060.77" y="511.5" ></text>
+</g>
+<g >
+<title>copy_byte_f (1 samples, 0.02%)</title><rect x="132.9" y="341" width="0.2" height="15.0" fill="rgb(248,120,120)" rx="2" ry="2" />
+<text  x="135.95" y="351.5" ></text>
+</g>
+<g >
+<title>jvmti_GetStackTrace (1 samples, 0.02%)</title><rect x="1045.7" y="357" width="0.2" height="15.0" fill="rgb(216,74,74)" rx="2" ry="2" />
+<text  x="1048.65" y="367.5" ></text>
+</g>
+<g >
+<title>RequestHandler0_get.handleRequest (4,664 samples, 79.79%)</title><rect x="103.3" y="565" width="941.5" height="15.0" fill="rgb(71,220,71)" rx="2" ry="2" />
+<text  x="106.27" y="575.5" >RequestHandler0_get.handleRequest</text>
+</g>
+<g >
+<title>JvmtiExport::post_sampled_object_alloc (2 samples, 0.03%)</title><rect x="108.3" y="373" width="0.4" height="15.0" fill="rgb(194,194,57)" rx="2" ry="2" />
+<text  x="111.32" y="383.5" ></text>
+</g>
+<g >
+<title>java/lang/invoke/VarHandleGuards.guard_LJJ_Z (1 samples, 0.02%)</title><rect x="809.9" y="469" width="0.2" height="15.0" fill="rgb(95,207,207)" rx="2" ry="2" />
+<text  x="812.86" y="479.5" ></text>
+</g>
+<g >
+<title>InstanceKlass::allocate_instance (1 samples, 0.02%)</title><rect x="826.4" y="485" width="0.2" height="15.0" fill="rgb(208,208,62)" rx="2" ry="2" />
+<text  x="829.41" y="495.5" ></text>
+</g>
+<g >
+<title>C2 Runtime new_instance (1 samples, 0.02%)</title><rect x="1044.6" y="453" width="0.2" height="15.0" fill="rgb(203,55,55)" rx="2" ry="2" />
+<text  x="1047.64" y="463.5" ></text>
+</g>
+<g >
+<title>java/nio/MappedByteBuffer.position (1 samples, 0.02%)</title><rect x="1061.0" y="485" width="0.2" height="15.0" fill="rgb(88,200,200)" rx="2" ry="2" />
+<text  x="1064.00" y="495.5" ></text>
+</g>
+<g >
+<title>copy_byte_f (6 samples, 0.10%)</title><rect x="113.8" y="453" width="1.2" height="15.0" fill="rgb(248,120,120)" rx="2" ry="2" />
+<text  x="116.77" y="463.5" ></text>
+</g>
+<g >
+<title>java/util/concurrent/locks/ReentrantLock.lock (1 samples, 0.02%)</title><rect x="1189.4" y="485" width="0.2" height="15.0" fill="rgb(106,216,216)" rx="2" ry="2" />
+<text  x="1192.39" y="495.5" ></text>
+</g>
+<g >
+<title>MemAllocator::allocate (1 samples, 0.02%)</title><rect x="826.2" y="421" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="829.21" y="431.5" ></text>
+</g>
+<g >
+<title>java/lang/Thread.blockedOn (1 samples, 0.02%)</title><rect x="94.8" y="517" width="0.2" height="15.0" fill="rgb(109,219,219)" rx="2" ry="2" />
+<text  x="97.79" y="527.5" ></text>
+</g>
+<g >
+<title>Profiler::recordSample (1 samples, 0.02%)</title><rect x="826.2" y="325" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="829.21" y="335.5" ></text>
+</g>
+<g >
+<title>JvmtiEnvBase::get_cthread_last_java_vframe (2 samples, 0.03%)</title><rect x="108.3" y="229" width="0.4" height="15.0" fill="rgb(195,195,57)" rx="2" ry="2" />
+<text  x="111.32" y="239.5" ></text>
+</g>
+<g >
+<title>ObjectSampler::recordAllocation (2 samples, 0.03%)</title><rect x="810.9" y="341" width="0.4" height="15.0" fill="rgb(209,209,62)" rx="2" ry="2" />
+<text  x="813.87" y="351.5" ></text>
+</g>
+<g >
+<title>MemAllocator::Allocation::notify_allocation_jvmti_sampler (1 samples, 0.02%)</title><rect x="1046.9" y="501" width="0.2" height="15.0" fill="rgb(220,220,66)" rx="2" ry="2" />
+<text  x="1049.87" y="511.5" ></text>
+</g>
+<g >
+<title>jint_disjoint_arraycopy (2 samples, 0.03%)</title><rect x="822.2" y="485" width="0.4" height="15.0" fill="rgb(234,100,100)" rx="2" ry="2" />
+<text  x="825.17" y="495.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/Util$2.iterator (6 samples, 0.10%)</title><rect x="15.5" y="613" width="1.2" height="15.0" fill="rgb(71,184,184)" rx="2" ry="2" />
+<text  x="18.45" y="623.5" ></text>
+</g>
+<g >
+<title>C2 Runtime new_instance (1 samples, 0.02%)</title><rect x="1044.4" y="469" width="0.2" height="15.0" fill="rgb(203,55,55)" rx="2" ry="2" />
+<text  x="1047.44" y="479.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/IOUtil.read (641 samples, 10.97%)</title><rect x="1057.6" y="533" width="129.4" height="15.0" fill="rgb(80,193,193)" rx="2" ry="2" />
+<text  x="1060.57" y="543.5" >sun/nio/ch/IOUti..</text>
+</g>
+<g >
+<title>JvmtiExport::post_sampled_object_alloc (1 samples, 0.02%)</title><rect x="1056.8" y="437" width="0.2" height="15.0" fill="rgb(194,194,57)" rx="2" ry="2" />
+<text  x="1059.76" y="447.5" ></text>
+</g>
+<g >
+<title>java/util/HashMap.clear (2 samples, 0.03%)</title><rect x="95.0" y="597" width="0.4" height="15.0" fill="rgb(92,204,204)" rx="2" ry="2" />
+<text  x="97.99" y="607.5" ></text>
+</g>
+<g >
+<title>JvmtiHandshake::execute (1 samples, 0.02%)</title><rect x="1056.8" y="341" width="0.2" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="1059.76" y="351.5" ></text>
+</g>
+<g >
+<title>os::javaTimeNanos (76 samples, 1.30%)</title><rect x="17.1" y="629" width="15.3" height="15.0" fill="rgb(197,197,58)" rx="2" ry="2" />
+<text  x="20.07" y="639.5" ></text>
+</g>
+<g >
+<title>one/nio/server/Server.incRequestsProcessed (1 samples, 0.02%)</title><rect x="809.9" y="533" width="0.2" height="15.0" fill="rgb(103,213,213)" rx="2" ry="2" />
+<text  x="812.86" y="543.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketChannelImpl.implRead (641 samples, 10.97%)</title><rect x="1057.6" y="565" width="129.4" height="15.0" fill="rgb(109,219,219)" rx="2" ry="2" />
+<text  x="1060.57" y="575.5" >sun/nio/ch/Socke..</text>
+</g>
+<g >
+<title>JvmtiObjectAllocEventCollector::generate_call_for_allocated (1 samples, 0.02%)</title><rect x="1046.9" y="469" width="0.2" height="15.0" fill="rgb(199,199,58)" rx="2" ry="2" />
+<text  x="1049.87" y="479.5" ></text>
+</g>
+<g >
+<title>one/nio/net/JavaSelector$1.next (1 samples, 0.02%)</title><rect x="12.8" y="645" width="0.2" height="15.0" fill="rgb(62,176,176)" rx="2" ry="2" />
+<text  x="15.83" y="655.5" ></text>
+</g>
+<g >
+<title>ru/vk/itmo/test/solution/HttpServerImpl.toMs (2 samples, 0.03%)</title><rect x="1044.4" y="517" width="0.4" height="15.0" fill="rgb(96,207,207)" rx="2" ry="2" />
+<text  x="1047.44" y="527.5" ></text>
+</g>
+<g >
+<title>JvmtiEnvBase::get_stack_trace (1 samples, 0.02%)</title><rect x="1049.5" y="229" width="0.2" height="15.0" fill="rgb(198,198,58)" rx="2" ry="2" />
+<text  x="1052.49" y="239.5" ></text>
+</g>
+<g >
+<title>java/lang/String.indexOf (4 samples, 0.07%)</title><rect x="1047.1" y="565" width="0.8" height="15.0" fill="rgb(60,209,60)" rx="2" ry="2" />
+<text  x="1050.07" y="575.5" ></text>
+</g>
+<g >
+<title>MemAllocator::mem_allocate_inside_tlab_slow (1 samples, 0.02%)</title><rect x="1045.9" y="437" width="0.2" height="15.0" fill="rgb(219,219,66)" rx="2" ry="2" />
+<text  x="1048.86" y="447.5" ></text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.handleParsedRequest (4,693 samples, 80.29%)</title><rect x="98.6" y="597" width="947.5" height="15.0" fill="rgb(90,201,201)" rx="2" ry="2" />
+<text  x="101.63" y="607.5" >one/nio/http/HttpSession.handleParsedRequest</text>
+</g>
+<g >
+<title>one/nio/util/Utf8.write (30 samples, 0.51%)</title><rect x="115.0" y="469" width="6.0" height="15.0" fill="rgb(108,218,218)" rx="2" ry="2" />
+<text  x="117.98" y="479.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/MappedMemorySegmentImpl.dup (887 samples, 15.18%)</title><rect x="827.4" y="389" width="179.1" height="15.0" fill="rgb(68,182,182)" rx="2" ry="2" />
+<text  x="830.42" y="399.5" >jdk/internal/foreign/Ma..</text>
+</g>
+<g >
+<title>zero_blocks (14 samples, 0.24%)</title><rect x="823.4" y="485" width="2.8" height="15.0" fill="rgb(232,97,97)" rx="2" ry="2" />
+<text  x="826.38" y="495.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/MappedMemorySegmentImpl.asSlice (887 samples, 15.18%)</title><rect x="827.4" y="453" width="179.1" height="15.0" fill="rgb(70,184,184)" rx="2" ry="2" />
+<text  x="830.42" y="463.5" >jdk/internal/foreign/Ma..</text>
+</g>
+<g >
+<title>JvmtiEnv::GetStackTrace (2 samples, 0.03%)</title><rect x="108.3" y="309" width="0.4" height="15.0" fill="rgb(194,194,57)" rx="2" ry="2" />
+<text  x="111.32" y="319.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketDispatcher.write (3,363 samples, 57.54%)</title><rect x="129.7" y="373" width="678.9" height="15.0" fill="rgb(64,178,178)" rx="2" ry="2" />
+<text  x="132.72" y="383.5" >sun/nio/ch/SocketDispatcher.write</text>
+</g>
+<g >
+<title>ConstantOopReadValue::ConstantOopReadValue (1 samples, 0.02%)</title><rect x="108.5" y="53" width="0.2" height="15.0" fill="rgb(222,222,67)" rx="2" ry="2" />
+<text  x="111.52" y="63.5" ></text>
+</g>
+<g >
+<title>vframe::vframe (1 samples, 0.02%)</title><rect x="1049.5" y="181" width="0.2" height="15.0" fill="rgb(205,205,61)" rx="2" ry="2" />
+<text  x="1052.49" y="191.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/MappedMemorySegmentImpl.dup (887 samples, 15.18%)</title><rect x="827.4" y="405" width="179.1" height="15.0" fill="rgb(68,182,182)" rx="2" ry="2" />
+<text  x="830.42" y="415.5" >jdk/internal/foreign/Ma..</text>
+</g>
+<g >
+<title>MemAllocator::Allocation::notify_allocation_jvmti_sampler (1 samples, 0.02%)</title><rect x="1045.7" y="453" width="0.2" height="15.0" fill="rgb(220,220,66)" rx="2" ry="2" />
+<text  x="1048.65" y="463.5" ></text>
+</g>
+<g >
+<title>compiledVFrame::sender (1 samples, 0.02%)</title><rect x="826.2" y="181" width="0.2" height="15.0" fill="rgb(210,210,62)" rx="2" ry="2" />
+<text  x="829.21" y="191.5" ></text>
+</g>
+<g >
+<title>Profiler::recordSample (1 samples, 0.02%)</title><rect x="1046.7" y="437" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="1049.66" y="447.5" ></text>
+</g>
+<g >
+<title>java/lang/String.substring (4 samples, 0.07%)</title><rect x="810.9" y="501" width="0.8" height="15.0" fill="rgb(88,200,200)" rx="2" ry="2" />
+<text  x="813.87" y="511.5" ></text>
+</g>
+<g >
+<title>MemAllocator::allocate (2 samples, 0.03%)</title><rect x="1045.7" y="469" width="0.4" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="1048.65" y="479.5" ></text>
+</g>
+<g >
+<title>copy_byte_f (1 samples, 0.02%)</title><rect x="131.9" y="341" width="0.2" height="15.0" fill="rgb(248,120,120)" rx="2" ry="2" />
+<text  x="134.94" y="351.5" ></text>
+</g>
+<g >
+<title>ObjectSampler::recordAllocation (1 samples, 0.02%)</title><rect x="826.2" y="341" width="0.2" height="15.0" fill="rgb(209,209,62)" rx="2" ry="2" />
+<text  x="829.21" y="351.5" ></text>
+</g>
+<g >
+<title>MemAllocator::Allocation::notify_allocation_jvmti_sampler (1 samples, 0.02%)</title><rect x="1044.4" y="405" width="0.2" height="15.0" fill="rgb(220,220,66)" rx="2" ry="2" />
+<text  x="1047.44" y="415.5" ></text>
+</g>
+<g >
+<title>one/nio/http/Request.addHeader (6 samples, 0.10%)</title><rect x="1050.9" y="597" width="1.2" height="15.0" fill="rgb(85,197,197)" rx="2" ry="2" />
+<text  x="1053.90" y="607.5" ></text>
+</g>
+<g >
+<title>one/nio/util/ByteArrayBuilder.append (61 samples, 1.04%)</title><rect x="108.7" y="501" width="12.3" height="15.0" fill="rgb(69,183,183)" rx="2" ry="2" />
+<text  x="111.72" y="511.5" ></text>
+</g>
+<g >
+<title>jdk/internal/misc/Unsafe.copyMemory (14 samples, 0.24%)</title><rect x="1058.0" y="437" width="2.8" height="15.0" fill="rgb(85,197,197)" rx="2" ry="2" />
+<text  x="1060.97" y="447.5" ></text>
+</g>
+<g >
+<title>arrayof_jlong_disjoint_arraycopy (1 samples, 0.02%)</title><rect x="10.0" y="661" width="0.2" height="15.0" fill="rgb(234,100,100)" rx="2" ry="2" />
+<text  x="13.00" y="671.5" ></text>
+</g>
+<g >
+<title>java/nio/Buffer.position (1 samples, 0.02%)</title><rect x="1057.8" y="469" width="0.2" height="15.0" fill="rgb(63,177,177)" rx="2" ry="2" />
+<text  x="1060.77" y="479.5" ></text>
+</g>
+<g >
+<title>java/lang/String.coder (1 samples, 0.02%)</title><rect x="809.0" y="485" width="0.3" height="15.0" fill="rgb(56,171,171)" rx="2" ry="2" />
+<text  x="812.05" y="495.5" ></text>
+</g>
+<g >
+<title>java/lang/invoke/VarHandleLongs$FieldInstanceReadWrite.weakCompareAndSetRelease (1 samples, 0.02%)</title><rect x="809.9" y="453" width="0.2" height="15.0" fill="rgb(70,183,183)" rx="2" ry="2" />
+<text  x="812.86" y="463.5" ></text>
+</g>
+<g >
+<title>OptoRuntime::new_array_C (1 samples, 0.02%)</title><rect x="826.2" y="453" width="0.2" height="15.0" fill="rgb(206,206,61)" rx="2" ry="2" />
+<text  x="829.21" y="463.5" ></text>
+</g>
+<g >
+<title>JvmtiObjectAllocEventCollector::generate_call_for_allocated (1 samples, 0.02%)</title><rect x="1045.7" y="421" width="0.2" height="15.0" fill="rgb(199,199,58)" rx="2" ry="2" />
+<text  x="1048.65" y="431.5" ></text>
+</g>
+<g >
+<title>jvmti_GetStackTrace (1 samples, 0.02%)</title><rect x="1056.8" y="389" width="0.2" height="15.0" fill="rgb(216,74,74)" rx="2" ry="2" />
+<text  x="1059.76" y="399.5" ></text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.processRead (1 samples, 0.02%)</title><rect x="1189.6" y="629" width="0.2" height="15.0" fill="rgb(65,179,179)" rx="2" ry="2" />
+<text  x="1192.60" y="639.5" ></text>
+</g>
+<g >
+<title>one/nio/util/Utf8.read (22 samples, 0.38%)</title><rect x="1052.5" y="581" width="4.5" height="15.0" fill="rgb(76,189,189)" rx="2" ry="2" />
+<text  x="1055.52" y="591.5" ></text>
+</g>
+<g >
+<title>java/nio/DirectByteBuffer.attachment (1 samples, 0.02%)</title><rect x="1186.8" y="485" width="0.2" height="15.0" fill="rgb(102,213,213)" rx="2" ry="2" />
+<text  x="1189.77" y="495.5" ></text>
+</g>
+<g >
+<title>jdk/internal/misc/ScopedMemoryAccess.copyMemory (14 samples, 0.24%)</title><rect x="1058.0" y="469" width="2.8" height="15.0" fill="rgb(85,197,197)" rx="2" ry="2" />
+<text  x="1060.97" y="479.5" ></text>
+</g>
+<g >
+<title>java/nio/Buffer.position (1 samples, 0.02%)</title><rect x="1061.0" y="453" width="0.2" height="15.0" fill="rgb(63,177,177)" rx="2" ry="2" />
+<text  x="1064.00" y="463.5" ></text>
+</g>
+<g >
+<title>one/nio/net/JavaSelector.select (408 samples, 6.98%)</title><rect x="13.0" y="645" width="82.4" height="15.0" fill="rgb(57,206,57)" rx="2" ry="2" />
+<text  x="16.03" y="655.5" >one/nio/n..</text>
+</g>
+<g >
+<title>one/nio/http/Response.toBytes (94 samples, 1.61%)</title><rect x="104.5" y="517" width="19.0" height="15.0" fill="rgb(101,247,101)" rx="2" ry="2" />
+<text  x="107.48" y="527.5" ></text>
+</g>
+<g >
+<title>JvmtiObjectAllocEventCollector::generate_call_for_allocated (1 samples, 0.02%)</title><rect x="826.4" y="421" width="0.2" height="15.0" fill="rgb(199,199,58)" rx="2" ry="2" />
+<text  x="829.41" y="431.5" ></text>
+</g>
+<g >
+<title>JvmtiExport::post_sampled_object_alloc (1 samples, 0.02%)</title><rect x="1045.7" y="405" width="0.2" height="15.0" fill="rgb(194,194,57)" rx="2" ry="2" />
+<text  x="1048.65" y="415.5" ></text>
+</g>
+<g >
+<title>JvmtiEnvBase::get_stack_trace (1 samples, 0.02%)</title><rect x="1056.8" y="293" width="0.2" height="15.0" fill="rgb(198,198,58)" rx="2" ry="2" />
+<text  x="1059.76" y="303.5" ></text>
+</g>
+<g >
+<title>MemAllocator::Allocation::notify_allocation_jvmti_sampler (1 samples, 0.02%)</title><rect x="826.4" y="453" width="0.2" height="15.0" fill="rgb(220,220,66)" rx="2" ry="2" />
+<text  x="829.41" y="463.5" ></text>
+</g>
+<g >
+<title>ScopeValue::read_from (1 samples, 0.02%)</title><rect x="108.5" y="69" width="0.2" height="15.0" fill="rgb(186,186,54)" rx="2" ry="2" />
+<text  x="111.52" y="79.5" ></text>
+</g>
+<g >
+<title>all (5,845 samples, 100%)</title><rect x="10.0" y="677" width="1180.0" height="15.0" fill="rgb(209,63,63)" rx="2" ry="2" />
+<text  x="13.00" y="687.5" ></text>
+</g>
+<g >
+<title>one/nio/net/Session$ArrayQueueItem.write (3,396 samples, 58.10%)</title><rect x="123.5" y="485" width="685.5" height="15.0" fill="rgb(56,170,170)" rx="2" ry="2" />
+<text  x="126.46" y="495.5" >one/nio/net/Session$ArrayQueueItem.write</text>
+</g>
+<g >
+<title>compiledVFrame::sender (1 samples, 0.02%)</title><rect x="1056.8" y="261" width="0.2" height="15.0" fill="rgb(210,210,62)" rx="2" ry="2" />
+<text  x="1059.76" y="271.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/Util.unwrapIfAlignedSlice (1 samples, 0.02%)</title><rect x="1186.8" y="501" width="0.2" height="15.0" fill="rgb(101,211,211)" rx="2" ry="2" />
+<text  x="1189.77" y="511.5" ></text>
+</g>
+<g >
+<title>java/nio/MappedByteBuffer.position (1 samples, 0.02%)</title><rect x="1060.8" y="485" width="0.2" height="15.0" fill="rgb(88,200,200)" rx="2" ry="2" />
+<text  x="1063.80" y="495.5" ></text>
+</g>
+<g >
+<title>MemAllocator::allocate (1 samples, 0.02%)</title><rect x="826.6" y="453" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="829.61" y="463.5" ></text>
+</g>
+<g >
+<title>one/nio/http/HttpServer.handleRequest (4,685 samples, 80.15%)</title><rect x="100.2" y="581" width="945.9" height="15.0" fill="rgb(52,202,52)" rx="2" ry="2" />
+<text  x="103.24" y="591.5" >one/nio/http/HttpServer.handleRequest</text>
+</g>
+<g >
+<title>sun/nio/ch/IOUtil.read (1 samples, 0.02%)</title><rect x="1189.6" y="549" width="0.2" height="15.0" fill="rgb(80,193,193)" rx="2" ry="2" />
+<text  x="1192.60" y="559.5" ></text>
+</g>
+<g >
+<title>SharedRuntime::on_slowpath_allocation_exit (1 samples, 0.02%)</title><rect x="1049.7" y="453" width="0.2" height="15.0" fill="rgb(205,205,60)" rx="2" ry="2" />
+<text  x="1052.69" y="463.5" ></text>
+</g>
+<g >
+<title>JvmtiEnvBase::get_stack_trace (2 samples, 0.03%)</title><rect x="108.3" y="245" width="0.4" height="15.0" fill="rgb(198,198,58)" rx="2" ry="2" />
+<text  x="111.32" y="255.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketChannelImpl.read (641 samples, 10.97%)</title><rect x="1057.6" y="581" width="129.4" height="15.0" fill="rgb(106,216,216)" rx="2" ry="2" />
+<text  x="1060.57" y="591.5" >sun/nio/ch/Socke..</text>
+</g>
+<g >
+<title>JvmtiHandshake::execute (1 samples, 0.02%)</title><rect x="1049.5" y="277" width="0.2" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="1052.49" y="287.5" ></text>
+</g>
+<g >
+<title>FlightRecorder::recordEvent (1 samples, 0.02%)</title><rect x="810.9" y="309" width="0.2" height="15.0" fill="rgb(214,214,64)" rx="2" ry="2" />
+<text  x="813.87" y="319.5" ></text>
+</g>
+<g >
+<title>JvmtiEnvBase::get_stack_trace (1 samples, 0.02%)</title><rect x="826.2" y="229" width="0.2" height="15.0" fill="rgb(198,198,58)" rx="2" ry="2" />
+<text  x="829.21" y="239.5" ></text>
+</g>
+<g >
+<title>java/lang/String.indexOfNonWhitespace (54 samples, 0.92%)</title><rect x="815.3" y="517" width="10.9" height="15.0" fill="rgb(91,203,203)" rx="2" ry="2" />
+<text  x="818.31" y="527.5" ></text>
+</g>
+<g >
+<title>JvmtiEnvBase::get_stack_trace (1 samples, 0.02%)</title><rect x="1045.7" y="261" width="0.2" height="15.0" fill="rgb(198,198,58)" rx="2" ry="2" />
+<text  x="1048.65" y="271.5" ></text>
+</g>
+<g >
+<title>one/nio/http/Response.addHeader (1 samples, 0.02%)</title><rect x="809.7" y="533" width="0.2" height="15.0" fill="rgb(74,187,187)" rx="2" ry="2" />
+<text  x="812.65" y="543.5" ></text>
+</g>
+<g >
+<title>one/nio/net/JavaSocket.read (642 samples, 10.98%)</title><rect x="1057.4" y="597" width="129.6" height="15.0" fill="rgb(86,198,198)" rx="2" ry="2" />
+<text  x="1060.36" y="607.5" >one/nio/net/Java..</text>
+</g>
+<g >
+<title>one/nio/net/JavaSelector.iteratorFor (17 samples, 0.29%)</title><rect x="13.2" y="629" width="3.5" height="15.0" fill="rgb(104,214,214)" rx="2" ry="2" />
+<text  x="16.23" y="639.5" ></text>
+</g>
+<g >
+<title>jvmti_GetStackTrace (1 samples, 0.02%)</title><rect x="1049.5" y="325" width="0.2" height="15.0" fill="rgb(216,74,74)" rx="2" ry="2" />
+<text  x="1052.49" y="335.5" ></text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (195 samples, 3.34%)</title><rect x="39.3" y="517" width="39.3" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="42.27" y="527.5" >/us..</text>
+</g>
+<g >
+<title>one/nio/net/Session.write (1 samples, 0.02%)</title><rect x="1189.4" y="565" width="0.2" height="15.0" fill="rgb(57,171,171)" rx="2" ry="2" />
+<text  x="1192.39" y="575.5" ></text>
+</g>
+<g >
+<title>JvmtiHandshake::execute (2 samples, 0.03%)</title><rect x="108.3" y="277" width="0.4" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="111.32" y="287.5" ></text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.writeResponse (3,494 samples, 59.78%)</title><rect x="103.7" y="533" width="705.3" height="15.0" fill="rgb(68,182,182)" rx="2" ry="2" />
+<text  x="106.67" y="543.5" >one/nio/http/HttpSession.writeResponse</text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (192 samples, 3.28%)</title><rect x="39.9" y="501" width="38.7" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="42.88" y="511.5" >/us..</text>
+</g>
+<g >
+<title>MemAllocator::allocate (2 samples, 0.03%)</title><rect x="108.3" y="437" width="0.4" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="111.32" y="447.5" ></text>
+</g>
+<g >
+<title>unsafe_arraycopy (7 samples, 0.12%)</title><rect x="1059.4" y="421" width="1.4" height="15.0" fill="rgb(230,95,95)" rx="2" ry="2" />
+<text  x="1062.38" y="431.5" ></text>
+</g>
+<g >
+<title>one/nio/net/Session.write (1 samples, 0.02%)</title><rect x="1189.4" y="581" width="0.2" height="15.0" fill="rgb(109,254,109)" rx="2" ry="2" />
+<text  x="1192.39" y="591.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketChannelImpl.implWrite (3,396 samples, 58.10%)</title><rect x="123.5" y="437" width="685.5" height="15.0" fill="rgb(81,193,193)" rx="2" ry="2" />
+<text  x="126.46" y="447.5" >sun/nio/ch/SocketChannelImpl.implWrite</text>
+</g>
+<g >
+<title>RegisterMap::RegisterMap (1 samples, 0.02%)</title><rect x="1049.5" y="165" width="0.2" height="15.0" fill="rgb(175,175,50)" rx="2" ry="2" />
+<text  x="1052.49" y="175.5" ></text>
+</g>
+<g >
+<title>java/lang/String.substring (2 samples, 0.03%)</title><rect x="1045.7" y="549" width="0.4" height="15.0" fill="rgb(88,200,200)" rx="2" ry="2" />
+<text  x="1048.65" y="559.5" ></text>
+</g>
+<g >
+<title>Java_sun_nio_ch_SocketDispatcher_read0 (608 samples, 10.40%)</title><rect x="1063.8" y="469" width="122.8" height="15.0" fill="rgb(202,54,54)" rx="2" ry="2" />
+<text  x="1066.82" y="479.5" >Java_sun_nio_ch..</text>
+</g>
+<g >
+<title>JvmtiObjectAllocEventCollector::generate_call_for_allocated (1 samples, 0.02%)</title><rect x="1044.4" y="373" width="0.2" height="15.0" fill="rgb(199,199,58)" rx="2" ry="2" />
+<text  x="1047.44" y="383.5" ></text>
+</g>
+<g >
+<title>ObjectValue::read_object (2 samples, 0.03%)</title><rect x="108.3" y="85" width="0.4" height="15.0" fill="rgb(175,175,50)" rx="2" ry="2" />
+<text  x="111.32" y="95.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/IOUtil.readIntoNativeBuffer (622 samples, 10.64%)</title><rect x="1061.0" y="517" width="125.6" height="15.0" fill="rgb(68,181,181)" rx="2" ry="2" />
+<text  x="1064.00" y="527.5" >sun/nio/ch/IOUt..</text>
+</g>
+<g >
+<title>epoll_pwait (205 samples, 3.51%)</title><rect x="37.7" y="549" width="41.3" height="15.0" fill="rgb(211,66,66)" rx="2" ry="2" />
+<text  x="40.66" y="559.5" >epo..</text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (3,324 samples, 56.87%)</title><rect x="135.2" y="325" width="671.0" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="138.17" y="335.5" >/usr/lib/aarch64-linux-gnu/libc.so.6</text>
+</g>
+<g >
+<title>one/nio/util/Utf8.isAsciiString (21 samples, 0.36%)</title><rect x="1052.5" y="565" width="4.3" height="15.0" fill="rgb(82,195,195)" rx="2" ry="2" />
+<text  x="1055.52" y="575.5" ></text>
+</g>
+<g >
+<title>os::javaTimeMillis (28 samples, 0.48%)</title><rect x="124.1" y="405" width="5.6" height="15.0" fill="rgb(207,207,61)" rx="2" ry="2" />
+<text  x="127.06" y="415.5" ></text>
+</g>
+<g >
+<title>unknown (2 samples, 0.03%)</title><rect x="78.6" y="533" width="0.4" height="15.0" fill="rgb(248,120,120)" rx="2" ry="2" />
+<text  x="81.64" y="543.5" ></text>
+</g>
+<g >
+<title>java/lang/String.indexOf (1 samples, 0.02%)</title><rect x="810.3" y="517" width="0.2" height="15.0" fill="rgb(68,181,181)" rx="2" ry="2" />
+<text  x="813.26" y="527.5" ></text>
+</g>
+<g >
+<title>one/nio/http/Request.getMethod (1 samples, 0.02%)</title><rect x="809.5" y="533" width="0.2" height="15.0" fill="rgb(81,193,193)" rx="2" ry="2" />
+<text  x="812.45" y="543.5" ></text>
+</g>
+<g >
+<title>vframe::sender (1 samples, 0.02%)</title><rect x="1056.8" y="245" width="0.2" height="15.0" fill="rgb(205,205,61)" rx="2" ry="2" />
+<text  x="1059.76" y="255.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/IOUtil.bufferAddress (1 samples, 0.02%)</title><rect x="1061.2" y="501" width="0.2" height="15.0" fill="rgb(56,170,170)" rx="2" ry="2" />
+<text  x="1064.20" y="511.5" ></text>
+</g>
+<g >
+<title>OopStorage::release (1 samples, 0.02%)</title><rect x="1044.4" y="357" width="0.2" height="15.0" fill="rgb(190,190,55)" rx="2" ry="2" />
+<text  x="1047.44" y="367.5" ></text>
+</g>
+<g >
+<title>java/nio/ByteBuffer.position (1 samples, 0.02%)</title><rect x="1061.0" y="469" width="0.2" height="15.0" fill="rgb(52,166,166)" rx="2" ry="2" />
+<text  x="1064.00" y="479.5" ></text>
+</g>
+<g >
+<title>vframe::java_sender (1 samples, 0.02%)</title><rect x="1056.8" y="277" width="0.2" height="15.0" fill="rgb(190,190,55)" rx="2" ry="2" />
+<text  x="1059.76" y="287.5" ></text>
+</g>
+<g >
+<title>MemAllocator::allocate (1 samples, 0.02%)</title><rect x="1046.9" y="517" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="1049.87" y="527.5" ></text>
+</g>
+<g >
+<title>ThreadLocalAllocBuffer::fill (1 samples, 0.02%)</title><rect x="1044.6" y="357" width="0.2" height="15.0" fill="rgb(195,195,57)" rx="2" ry="2" />
+<text  x="1047.64" y="367.5" ></text>
+</g>
+<g >
+<title>one/nio/net/Session.read (644 samples, 11.02%)</title><rect x="1057.0" y="613" width="130.0" height="15.0" fill="rgb(85,197,197)" rx="2" ry="2" />
+<text  x="1059.96" y="623.5" >one/nio/net/Sess..</text>
+</g>
+<g >
+<title>java/lang/ThreadLocal.get (1 samples, 0.02%)</title><rect x="1189.6" y="453" width="0.2" height="15.0" fill="rgb(59,174,174)" rx="2" ry="2" />
+<text  x="1192.60" y="463.5" ></text>
+</g>
+<g >
+<title>one/nio/http/Request.getParameter (25 samples, 0.43%)</title><rect x="810.1" y="533" width="5.0" height="15.0" fill="rgb(60,174,174)" rx="2" ry="2" />
+<text  x="813.06" y="543.5" ></text>
+</g>
+<g >
+<title>JvmtiEnvBase::get_stack_trace (1 samples, 0.02%)</title><rect x="1049.5" y="245" width="0.2" height="15.0" fill="rgb(198,198,58)" rx="2" ry="2" />
+<text  x="1052.49" y="255.5" ></text>
+</g>
+<g >
+<title>__kernel_clock_gettime (22 samples, 0.38%)</title><rect x="124.9" y="373" width="4.4" height="15.0" fill="rgb(229,92,92)" rx="2" ry="2" />
+<text  x="127.87" y="383.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/IOUtil.read (641 samples, 10.97%)</title><rect x="1057.6" y="549" width="129.4" height="15.0" fill="rgb(80,193,193)" rx="2" ry="2" />
+<text  x="1060.57" y="559.5" >sun/nio/ch/IOUti..</text>
+</g>
+<g >
+<title>ru/vk/itmo/test/reference/dao/SSTable.get (1,075 samples, 18.39%)</title><rect x="827.4" y="485" width="217.0" height="15.0" fill="rgb(106,217,217)" rx="2" ry="2" />
+<text  x="830.42" y="495.5" >ru/vk/itmo/test/reference/da..</text>
+</g>
+<g >
+<title>MemAllocator::allocate (1 samples, 0.02%)</title><rect x="1056.8" y="501" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="1059.76" y="511.5" ></text>
+</g>
+<g >
+<title>JvmtiEnv::GetStackTrace (1 samples, 0.02%)</title><rect x="1056.8" y="373" width="0.2" height="15.0" fill="rgb(194,194,57)" rx="2" ry="2" />
+<text  x="1059.76" y="383.5" ></text>
+</g>
+<g >
+<title>jdk/internal/misc/Unsafe.copyMemoryChecks (5 samples, 0.09%)</title><rect x="1058.4" y="421" width="1.0" height="15.0" fill="rgb(108,219,219)" rx="2" ry="2" />
+<text  x="1061.37" y="431.5" ></text>
+</g>
+<g >
+<title>arrayof_jlong_disjoint_arraycopy (1 samples, 0.02%)</title><rect x="1058.2" y="421" width="0.2" height="15.0" fill="rgb(234,100,100)" rx="2" ry="2" />
+<text  x="1061.17" y="431.5" ></text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (3,319 samples, 56.78%)</title><rect x="136.2" y="309" width="670.0" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="139.18" y="319.5" >/usr/lib/aarch64-linux-gnu/libc.so.6</text>
+</g>
+<g >
+<title>one/nio/util/Utf8.length (31 samples, 0.53%)</title><rect x="108.7" y="485" width="6.3" height="15.0" fill="rgb(93,205,205)" rx="2" ry="2" />
+<text  x="111.72" y="495.5" ></text>
+</g>
+<g >
+<title>JvmtiObjectAllocEventCollector::generate_call_for_allocated (1 samples, 0.02%)</title><rect x="826.6" y="405" width="0.2" height="15.0" fill="rgb(199,199,58)" rx="2" ry="2" />
+<text  x="829.61" y="415.5" ></text>
+</g>
+<g >
+<title>atomic_entry_points (1 samples, 0.02%)</title><rect x="1044.4" y="325" width="0.2" height="15.0" fill="rgb(215,72,72)" rx="2" ry="2" />
+<text  x="1047.44" y="335.5" ></text>
+</g>
+<g >
+<title>jdk/internal/misc/Unsafe.checkNativeAddress (4 samples, 0.07%)</title><rect x="1058.4" y="373" width="0.8" height="15.0" fill="rgb(74,222,74)" rx="2" ry="2" />
+<text  x="1061.37" y="383.5" ></text>
+</g>
+<g >
+<title>jbyte_disjoint_arraycopy (1 samples, 0.02%)</title><rect x="1049.9" y="533" width="0.2" height="15.0" fill="rgb(203,55,55)" rx="2" ry="2" />
+<text  x="1052.89" y="543.5" ></text>
+</g>
+<g >
+<title>one/nio/http/Request.getPath (2 samples, 0.03%)</title><rect x="1045.7" y="565" width="0.4" height="15.0" fill="rgb(104,215,215)" rx="2" ry="2" />
+<text  x="1048.65" y="575.5" ></text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.processRead (5,402 samples, 92.42%)</title><rect x="96.4" y="629" width="1090.6" height="15.0" fill="rgb(65,179,179)" rx="2" ry="2" />
+<text  x="99.41" y="639.5" >one/nio/http/HttpSession.processRead</text>
+</g>
+<g >
+<title>java/util/HashSet.add (33 samples, 0.56%)</title><rect x="79.4" y="549" width="6.7" height="15.0" fill="rgb(85,197,197)" rx="2" ry="2" />
+<text  x="82.45" y="559.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl.toArray (1 samples, 0.02%)</title><rect x="826.2" y="533" width="0.2" height="15.0" fill="rgb(105,215,215)" rx="2" ry="2" />
+<text  x="829.21" y="543.5" ></text>
+</g>
+<g >
+<title>vframe::java_sender (1 samples, 0.02%)</title><rect x="1045.7" y="245" width="0.2" height="15.0" fill="rgb(190,190,55)" rx="2" ry="2" />
+<text  x="1048.65" y="255.5" ></text>
+</g>
+<g >
+<title>JvmtiObjectAllocEventCollector::generate_call_for_allocated (2 samples, 0.03%)</title><rect x="810.9" y="373" width="0.4" height="15.0" fill="rgb(199,199,58)" rx="2" ry="2" />
+<text  x="813.87" y="383.5" ></text>
+</g>
+<g >
+<title>vframe::new_vframe (2 samples, 0.03%)</title><rect x="108.3" y="181" width="0.4" height="15.0" fill="rgb(210,210,62)" rx="2" ry="2" />
+<text  x="111.32" y="191.5" ></text>
+</g>
+<g >
+<title>__clock_gettime (12 samples, 0.21%)</title><rect x="1187.0" y="613" width="2.4" height="15.0" fill="rgb(234,99,99)" rx="2" ry="2" />
+<text  x="1189.97" y="623.5" ></text>
+</g>
+<g >
+<title>JavaThread::last_java_vframe (2 samples, 0.03%)</title><rect x="108.3" y="213" width="0.4" height="15.0" fill="rgb(180,180,51)" rx="2" ry="2" />
+<text  x="111.32" y="223.5" ></text>
+</g>
+<g >
+<title>jbyte_disjoint_arraycopy (6 samples, 0.10%)</title><rect x="820.8" y="485" width="1.2" height="15.0" fill="rgb(203,55,55)" rx="2" ry="2" />
+<text  x="823.76" y="495.5" ></text>
+</g>
+<g >
+<title>java/util/HashMap$KeyIterator.next (9 samples, 0.15%)</title><rect x="13.6" y="613" width="1.9" height="15.0" fill="rgb(62,176,176)" rx="2" ry="2" />
+<text  x="16.63" y="623.5" ></text>
+</g>
+<g >
+<title>ObjectSampler::recordAllocation (1 samples, 0.02%)</title><rect x="1056.8" y="421" width="0.2" height="15.0" fill="rgb(209,209,62)" rx="2" ry="2" />
+<text  x="1059.76" y="431.5" ></text>
+</g>
+<g >
+<title>JvmtiObjectAllocEventCollector::generate_call_for_allocated (1 samples, 0.02%)</title><rect x="1056.8" y="453" width="0.2" height="15.0" fill="rgb(199,199,58)" rx="2" ry="2" />
+<text  x="1059.76" y="463.5" ></text>
+</g>
+<g >
+<title>vframe::new_vframe (2 samples, 0.03%)</title><rect x="108.3" y="197" width="0.4" height="15.0" fill="rgb(210,210,62)" rx="2" ry="2" />
+<text  x="111.32" y="207.5" ></text>
+</g>
+<g >
+<title>MemAllocator::allocate (1 samples, 0.02%)</title><rect x="1044.4" y="421" width="0.2" height="15.0" fill="rgb(226,226,68)" rx="2" ry="2" />
+<text  x="1047.44" y="431.5" ></text>
+</g>
+<g >
+<title>jdk/internal/foreign/AbstractMemorySegmentImpl.toArray (1 samples, 0.02%)</title><rect x="826.2" y="517" width="0.2" height="15.0" fill="rgb(105,215,215)" rx="2" ry="2" />
+<text  x="829.21" y="527.5" ></text>
+</g>
+<g >
+<title>JvmtiExport::post_sampled_object_alloc (2 samples, 0.03%)</title><rect x="810.9" y="357" width="0.4" height="15.0" fill="rgb(194,194,57)" rx="2" ry="2" />
+<text  x="813.87" y="367.5" ></text>
+</g>
+<g >
+<title>count_positives (1 samples, 0.02%)</title><rect x="827.0" y="501" width="0.2" height="15.0" fill="rgb(228,90,90)" rx="2" ry="2" />
+<text  x="830.02" y="511.5" ></text>
+</g>
+<g >
+<title>vframe::vframe (1 samples, 0.02%)</title><rect x="1045.7" y="213" width="0.2" height="15.0" fill="rgb(205,205,61)" rx="2" ry="2" />
+<text  x="1048.65" y="223.5" ></text>
+</g>
+<g >
+<title>JvmtiSampledObjectAllocEventCollector::~JvmtiSampledObjectAllocEventCollector (1 samples, 0.02%)</title><rect x="826.4" y="437" width="0.2" height="15.0" fill="rgb(202,202,59)" rx="2" ry="2" />
+<text  x="829.41" y="447.5" ></text>
+</g>
+<g >
+<title>__kernel_clock_gettime (12 samples, 0.21%)</title><rect x="1187.0" y="597" width="2.4" height="15.0" fill="rgb(229,92,92)" rx="2" ry="2" />
+<text  x="1189.97" y="607.5" ></text>
+</g>
+<g >
+<title>one/nio/util/Utf8.toAsciiString (1 samples, 0.02%)</title><rect x="1056.8" y="565" width="0.2" height="15.0" fill="rgb(88,200,200)" rx="2" ry="2" />
+<text  x="1059.76" y="575.5" ></text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (606 samples, 10.37%)</title><rect x="1064.0" y="453" width="122.4" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="1067.03" y="463.5" >/usr/lib/aarch6..</text>
+</g>
+<g >
+<title>GetStackTraceClosure::do_thread (1 samples, 0.02%)</title><rect x="826.2" y="245" width="0.2" height="15.0" fill="rgb(190,190,55)" rx="2" ry="2" />
+<text  x="829.21" y="255.5" ></text>
+</g>
+<g >
+<title>ObjectSampler::recordAllocation (2 samples, 0.03%)</title><rect x="108.3" y="357" width="0.4" height="15.0" fill="rgb(209,209,62)" rx="2" ry="2" />
+<text  x="111.32" y="367.5" ></text>
+</g>
+<g >
+<title>java/util/HashMap$HashIterator.&lt;init&gt; (6 samples, 0.10%)</title><rect x="15.5" y="549" width="1.2" height="15.0" fill="rgb(56,170,170)" rx="2" ry="2" />
+<text  x="18.45" y="559.5" ></text>
+</g>
+<g >
+<title>unknown (1 samples, 0.02%)</title><rect x="10.6" y="645" width="0.2" height="15.0" fill="rgb(248,120,120)" rx="2" ry="2" />
+<text  x="13.61" y="655.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketDispatcher.read0 (620 samples, 10.61%)</title><rect x="1061.4" y="485" width="125.2" height="15.0" fill="rgb(73,221,73)" rx="2" ry="2" />
+<text  x="1064.40" y="495.5" >sun/nio/ch/Sock..</text>
+</g>
+<g >
+<title>java/nio/ByteBuffer.position (1 samples, 0.02%)</title><rect x="1057.8" y="485" width="0.2" height="15.0" fill="rgb(52,166,166)" rx="2" ry="2" />
+<text  x="1060.77" y="495.5" ></text>
+</g>
+<g >
+<title>MemAllocator::mem_allocate_inside_tlab_slow (1 samples, 0.02%)</title><rect x="13.4" y="533" width="0.2" height="15.0" fill="rgb(219,219,66)" rx="2" ry="2" />
+<text  x="16.43" y="543.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/IOUtil.write (3,365 samples, 57.57%)</title><rect x="129.7" y="421" width="679.3" height="15.0" fill="rgb(52,167,167)" rx="2" ry="2" />
+<text  x="132.72" y="431.5" >sun/nio/ch/IOUtil.write</text>
+</g>
+<g >
+<title>jdk/internal/misc/CarrierThreadLocal.get (1 samples, 0.02%)</title><rect x="1186.6" y="501" width="0.2" height="15.0" fill="rgb(58,172,172)" rx="2" ry="2" />
+<text  x="1189.57" y="511.5" ></text>
+</g>
+<g >
+<title>OopStorage::Block::release_entries (1 samples, 0.02%)</title><rect x="1044.4" y="341" width="0.2" height="15.0" fill="rgb(182,182,52)" rx="2" ry="2" />
+<text  x="1047.44" y="351.5" ></text>
+</g>
+<g >
+<title>OptoRuntime::new_instance_C (1 samples, 0.02%)</title><rect x="1046.7" y="565" width="0.2" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="1049.66" y="575.5" ></text>
+</g>
+<g >
+<title>jdk/internal/misc/Unsafe.checkPointer (5 samples, 0.09%)</title><rect x="1058.4" y="389" width="1.0" height="15.0" fill="rgb(80,192,192)" rx="2" ry="2" />
+<text  x="1061.37" y="399.5" ></text>
+</g>
+<g >
+<title>InstanceKlass::allocate_objArray (1 samples, 0.02%)</title><rect x="1046.9" y="533" width="0.2" height="15.0" fill="rgb(180,180,51)" rx="2" ry="2" />
+<text  x="1049.87" y="543.5" ></text>
+</g>
+<g >
+<title>JvmtiEnvBase::get_stack_trace (1 samples, 0.02%)</title><rect x="1045.7" y="277" width="0.2" height="15.0" fill="rgb(198,198,58)" rx="2" ry="2" />
+<text  x="1048.65" y="287.5" ></text>
+</g>
+<g >
+<title>java/lang/ThreadLocal.getCarrierThreadLocal (1 samples, 0.02%)</title><rect x="1189.6" y="469" width="0.2" height="15.0" fill="rgb(63,177,177)" rx="2" ry="2" />
+<text  x="1192.60" y="479.5" ></text>
+</g>
+<g >
+<title>sun/nio/ch/SocketDispatcher.read0 (1 samples, 0.02%)</title><rect x="1189.8" y="645" width="0.2" height="15.0" fill="rgb(73,221,73)" rx="2" ry="2" />
+<text  x="1192.80" y="655.5" ></text>
+</g>
+<g >
+<title>one/nio/net/JavaSelector$1.next (1 samples, 0.02%)</title><rect x="12.8" y="629" width="0.2" height="15.0" fill="rgb(62,176,176)" rx="2" ry="2" />
+<text  x="15.83" y="639.5" ></text>
+</g>
+<g >
+<title>G1Allocator::unsafe_max_tlab_alloc (1 samples, 0.02%)</title><rect x="13.4" y="517" width="0.2" height="15.0" fill="rgb(178,178,51)" rx="2" ry="2" />
+<text  x="16.43" y="527.5" ></text>
+</g>
+<g >
+<title>jbyte_disjoint_arraycopy (12 samples, 0.21%)</title><rect x="112.6" y="469" width="2.4" height="15.0" fill="rgb(203,55,55)" rx="2" ry="2" />
+<text  x="115.56" y="479.5" ></text>
+</g>
+<g >
+<title>CollectedHeap::fill_with_object (1 samples, 0.02%)</title><rect x="1045.9" y="405" width="0.2" height="15.0" fill="rgb(177,177,50)" rx="2" ry="2" />
+<text  x="1048.86" y="415.5" ></text>
+</g>
+<g >
+<title>OptoRuntime::new_instance_C (2 samples, 0.03%)</title><rect x="1049.5" y="469" width="0.4" height="15.0" fill="rgb(204,204,60)" rx="2" ry="2" />
+<text  x="1052.49" y="479.5" ></text>
+</g>
+<g >
+<title>java/nio/channels/spi/AbstractSelector.end (1 samples, 0.02%)</title><rect x="94.8" y="565" width="0.2" height="15.0" fill="rgb(81,193,193)" rx="2" ry="2" />
+<text  x="97.79" y="575.5" ></text>
+</g>
+<g >
+<title>one/nio/http/HttpSession.processHttpBuffer (4,752 samples, 81.30%)</title><rect x="97.6" y="613" width="959.4" height="15.0" fill="rgb(91,238,91)" rx="2" ry="2" />
+<text  x="100.62" y="623.5" >one/nio/http/HttpSession.processHttpBuffer</text>
+</g>
+<g >
+<title>/usr/lib/aarch64-linux-gnu/libc.so.6 (200 samples, 3.42%)</title><rect x="38.3" y="533" width="40.3" height="15.0" fill="rgb(235,100,100)" rx="2" ry="2" />
+<text  x="41.26" y="543.5" >/us..</text>
+</g>
+<g >
+<title>C2 Runtime new_array (1 samples, 0.02%)</title><rect x="1046.9" y="565" width="0.2" height="15.0" fill="rgb(206,59,59)" rx="2" ry="2" />
+<text  x="1049.87" y="575.5" ></text>
+</g>
+<g >
+<title>jbyte_disjoint_arraycopy (5 samples, 0.09%)</title><rect x="132.1" y="357" width="1.0" height="15.0" fill="rgb(203,55,55)" rx="2" ry="2" />
+<text  x="135.14" y="367.5" ></text>
+</g>
+<g >
+<title>java/util/Arrays.copyOfRange (2 samples, 0.03%)</title><rect x="811.3" y="469" width="0.4" height="15.0" fill="rgb(89,200,200)" rx="2" ry="2" />
+<text  x="814.27" y="479.5" ></text>
+</g>
+<g >
+<title>PcDescContainer::find_pc_desc_internal (1 samples, 0.02%)</title><rect x="826.2" y="117" width="0.2" height="15.0" fill="rgb(201,201,59)" rx="2" ry="2" />
+<text  x="829.21" y="127.5" ></text>
+</g>
+<g >
+<title>__clock_gettime (68 samples, 1.16%)</title><rect x="18.7" y="613" width="13.7" height="15.0" fill="rgb(234,99,99)" rx="2" ry="2" />
+<text  x="21.68" y="623.5" ></text>
+</g>
+<g >
+<title>java/lang/System$1.blockedOn (1 samples, 0.02%)</title><rect x="94.8" y="533" width="0.2" height="15.0" fill="rgb(61,175,175)" rx="2" ry="2" />
+<text  x="97.79" y="543.5" ></text>
+</g>
+<g >
+<title>C2 Runtime new_array (2 samples, 0.03%)</title><rect x="108.3" y="485" width="0.4" height="15.0" fill="rgb(206,59,59)" rx="2" ry="2" />
+<text  x="111.32" y="495.5" ></text>
+</g>
+</g>
+</svg>

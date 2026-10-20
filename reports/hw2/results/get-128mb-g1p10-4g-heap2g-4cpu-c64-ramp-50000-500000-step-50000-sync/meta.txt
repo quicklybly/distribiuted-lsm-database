@@ -1,0 +1,12 @@
+flush_threshold_mb=128
+gc=g1p10
+mem_limit=4g
+heap=2g
+cpus=4 cpuset=0-3
+workers=default queue_capacity=default queue_type=default
+connections=64 threads=8
+wrk_mode=docker wrk_cpuset=4-11
+warmup=30s
+sstables_and_size_before=1 157M
+sstables_and_size_after=1 157M
+shutdown: DAO closed in 2 ms

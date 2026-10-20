@@ -1,5 +1,6 @@
 package ru.vk.itmo;
 
+import ch.qos.logback.classic.LoggerContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import ru.vk.itmo.test.solution.ServiceFactoryImpl;
@@ -25,13 +26,18 @@ public class App {
                 service.stop().get();
             } catch (Exception e) {
                 log.error("Failed to stop service", e);
+            } finally {
+                // flush the async appender
+                if (LoggerFactory.getILoggerFactory() instanceof LoggerContext context) {
+                    context.stop();
+                }
             }
         }, "shutdown hook"));
     }
 
     private static ServiceConfig createConfig() throws IOException {
         int port = 8080;
-        final var path = Path.of(System.getenv("DATA_DIR"), "/data");
+        final var path = Path.of(System.getenv().getOrDefault("DATA_DIR", "."), "/data");
         Files.createDirectories(path);
         return new ServiceConfig(
                 port,

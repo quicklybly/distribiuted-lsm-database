@@ -1,0 +1,1167 @@
+<!DOCTYPE html>
+<html lang='en'>
+<head>
+<meta charset='utf-8'>
+<style>
+	:root      {--bg: #ffffff; --fg: #000000; --hl-bg: #ffffe0; --hl-border: #ffc000; --link: #0366d6; --legend-bg: #ffffe0; --legend-border: #666666}
+	:root.dark {--bg: #1e1e1e; --fg: #cccccc; --hl-bg: #3a3a00; --hl-border: #8a7000; --link: #58a6ff; --legend-bg: #333333; --legend-border: #888888}
+	body {margin: 0; padding: 10px 10px 22px 10px; background-color: var(--bg); color: var(--fg)}
+	h1 {margin: 5px 0 0 0; font-size: 18px; font-weight: normal; text-align: center}
+	header {margin: -22px 0 6px 0}
+	button {border: none; background: none; width: 24px; height: 24px; cursor: pointer; margin: 0; padding: 2px 0 0 0; text-align: center}
+	button:hover {background-color: var(--hl-bg); outline: 1px solid var(--hl-border); border-radius: 4px}
+	dl {margin: 0 4px 8px 4px}
+	dt {margin: 1px; padding: 2px 0; font-weight: bold}
+	dd {margin: 1px; padding: 2px 4px}
+	dl.frames {float: left; width: 160px}
+	dl.frames > dd {color: #000000}
+	dl.hotkeys {clear: left; border-top: 1px solid var(--legend-border)}
+	dl.hotkeys > dt {float: left; clear: left; width: 158px; margin-right: 4px; text-align: right}
+	dl.hotkeys > dd {float: left}
+	p {position: fixed; bottom: 0; margin: 0; padding: 2px 3px 2px 3px; outline: 1px solid var(--hl-border); display: none; overflow: hidden; white-space: nowrap; background-color: var(--hl-bg); color: var(--fg)}
+	a {color: var(--link)}
+	#legend {padding: 4px; border-radius: 4px; background: var(--legend-bg); border: 1px solid var(--legend-border); display: none}
+	#hl {position: absolute; display: none; overflow: hidden; white-space: nowrap; pointer-events: none; background-color: var(--hl-bg); outline: 1px solid var(--hl-border); height: 15px}
+	#hl span {padding: 0 3px 0 3px}
+	#status {left: 0}
+	#match {right: 0}
+	#reset {cursor: pointer}
+	#canvas {width: 100%; height: 560px}
+</style>
+<script>
+{
+	let theme;
+	try { theme = localStorage.getItem('flame-theme'); } catch (ignored) {}
+	if (theme ? theme === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches) {
+		document.documentElement.classList.add('dark');
+	}
+}
+</script>
+</head>
+<body style='font: 12px Verdana, sans-serif'>
+<h1>350000 cpu</h1>
+<header style='float: left'>
+<button id='inverted' title='Invert (I)'><svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 392 392'><path d='M196,36 L316,156 L76,156 Z' fill='#004d80'/><path d='M196,356 L76,236 L316,236 Z' fill='#004d80'/><path d='M196,54 L298,156 L94,156 Z' fill='#ff8d40'/><path d='M196,338 L94,236 L298,236 Z' fill='#40b2ff'/><rect x='94' y='188' width='204' height='16' fill='#004d80'/></svg></button>
+<button id='search' title='Search (Ctrl+F)'><svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='-39.3 -39.3 471.1 471.1'><circle cx='147.7' cy='147.8' r='125.9' fill='#fff'/><path fill='#40b2ff' d='M370.7 348.7c0 1.4-1.6 6.3-7.2 12.3-6.2 6.7-12.5 9.8-14.7 9.8h-.1c-19.5-1.6-62-43.2-109.6-106.8 9.2-7.2 17.5-15.5 24.6-24.6 63.6 47.6 105.2 90.2 106.8 109.6z'/><path fill='#ff8d40' d='M208.7 86.9l-14.5 14.5c-17.1 17.1-46.5 5-46.5-19.3V61.6c-49 0-88.4 40.8-86.1 90.2 2 43.9 38.1 80 82 82 49.5 2.3 90.2-37.2 90.2-86.1 0-23.7-9.6-45.2-25.1-60.8z'/><path fill='#004d80' d='M276.1 221c12.3-21.5 19.5-46.5 19.5-73.2C295.6 66.3 229.2.1 147.7.1S0 66.3 0 147.9s66.3 147.7 147.7 147.7c26.6 0 51.5-7.1 73.2-19.5 39.8 53.3 91.9 113.5 126.1 116.4 12.3.5 22.9-6.7 32.8-16.7 5.2-5.6 13.8-16.9 12.8-28.8-2.9-34.1-63.1-86.2-116.4-126.1zM147.7 273.8c-69.5 0-125.9-56.5-125.9-125.9S78.3 21.9 147.7 21.9 273.6 78.4 273.6 147.8s-56.4 126-125.9 126zm215.9 87.2c-6.2 6.7-12.4 9.8-14.7 9.8h-.1c-19.5-1.6-62-43.2-109.6-106.8 9.2-7.2 17.5-15.5 24.6-24.6 63.6 47.6 105.2 90.2 106.8 109.6 0 1.4-1.6 6.3-7.2 12.4z'/></svg></button>
+<button id='darkmode' title='Toggle dark mode (D)'><svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 20 20'><path d='M10 4a6 6 0 0 1 0 12z' fill='#ff8d40'/><path d='M10 4a6 6 0 0 0 0 12z' fill='#ffffff'/><circle cx='10' cy='10' r='8' fill='none' stroke='#004d80'/></svg></button>
+<button id='info'><svg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 20 20'><circle cx='10' cy='10' r='8' stroke='#004d80' fill='none'/><path d='M10 5.5c-1.25 0-2.25 1-2.25 2.25H9a1.25 1.25 0 0 1 2.5 0c0 .65-.55 1-1 1.2-.7.35-1.25.85-1.25 1.8V11h1.5v-.25c0-.37.29-.65.68-.83.73-.34 1.32-.87 1.32-2.17 0-1.25-1.5-2.25-2.75-2.25' fill='#ff8d40' stroke='#ff8d40' stroke-width='.6' stroke-linecap='round' stroke-linejoin='round'/><circle cx='10' cy='13.5' r='1.2' fill='#ff8d40'/></svg></button>
+</header>
+<header style='float: right'>Produced by <a href='https://github.com/async-profiler/async-profiler'>async-profiler</a></header>
+<div id='legend' style='position: absolute'>
+<dl class='frames'>
+	<dt>Frame types</dt>
+	<dd style='background-color: #e17d00'>Kernel</dd>
+	<dd style='background-color: #e15a5a'>Native</dd>
+	<dd style='background-color: #c8c83c'>C++ (VM)</dd>
+	<dd style='background-color: #50e150'>Java compiled</dd>
+	<dd style='background-color: #cce880'>Java compiled by C1</dd>
+	<dd style='background-color: #50cccc'>Inlined</dd>
+	<dd style='background-color: #b2e1b2'>Interpreted</dd>
+</dl>
+<dl class='frames'>
+	<dt>Allocation profile</dt>
+	<dd style='background-color: #50cccc'>Allocated class</dd>
+	<dd style='background-color: #e17d00'>Allocation outside TLAB</dd>
+	<dt>Lock profile</dt>
+	<dd style='background-color: #50cccc'>Lock class</dd>
+	<dt>&nbsp;</dt>
+	<dt>Search</dt>
+	<dd style='background-color: #ee00ee'>Matches regexp</dd>
+</dl>
+<dl class='hotkeys'>
+	<dt>Click frame</dt><dd>Zoom into frame</dd>
+	<dt>Ctrl/Alt+Click</dt><dd>Remove stack</dd>
+	<dt>0</dt><dd>Reset zoom</dd>
+	<dt>I</dt><dd>Invert graph</dd>
+	<dt>Ctrl+F</dt><dd>Search</dd>
+	<dt>N</dt><dd>Next match</dd>
+	<dt>Shift+N</dt><dd>Previous match</dd>
+	<dt>Esc</dt><dd>Cancel search</dd>
+</dl>
+</div>
+<canvas id='canvas'></canvas>
+<div id='hl'><span></span></div>
+<p id='status'></p>
+<p id='match'>Matched: <span id='matchval'></span> <span id='reset' title='Clear'>&#x274c;</span></p>
+<script>
+	// Copyright The async-profiler authors
+	// SPDX-License-Identifier: Apache-2.0
+	'use strict';
+	let root, px, pattern;
+	let level0 = 0, left0 = 0, width0 = 0, d = 0;
+	let nav = [], navIndex, matchval;
+	let inverted = false;
+	const U = undefined;
+	const maxdiff = -1;
+	const levels = Array(35);
+	for (let h = 0; h < levels.length; h++) {
+		levels[h] = [];
+	}
+
+	const canvas = document.getElementById('canvas');
+	const c = canvas.getContext('2d');
+	const hl = document.getElementById('hl');
+	const status = document.getElementById('status');
+
+	const canvasWidth = canvas.offsetWidth;
+	const canvasHeight = canvas.offsetHeight;
+	canvas.style.width = canvasWidth + 'px';
+	canvas.width = canvasWidth * (devicePixelRatio || 1);
+	canvas.height = canvasHeight * (devicePixelRatio || 1);
+	if (devicePixelRatio) c.scale(devicePixelRatio, devicePixelRatio);
+	c.font = document.body.style.font;
+
+	const palette = [
+		[0xb2e1b2, 20, 20, 20],
+		[0x50e150, 30, 30, 30],
+		[0x50cccc, 30, 30, 30],
+		[0xe15a5a, 30, 40, 40],
+		[0xc8c83c, 30, 30, 10],
+		[0xe17d00, 30, 30,  0],
+		[0xcce880, 20, 20, 20],
+	];
+
+	function getColor(p) {
+		const v = Math.random();
+		return '#' + (p[0] + ((p[1] * v) << 16 | (p[2] * v) << 8 | (p[3] * v))).toString(16);
+	}
+
+	function getDiffColor(diff) {
+		if (diff === U) return '#ffdd33';
+		if (diff === 0) return '#e0e0e0';
+		const v = Math.round(128 * (maxdiff - Math.abs(diff)) / maxdiff) + 96;
+		return diff > 0 ? 'rgb(255,' + v + ',' + v + ')' : 'rgb(' + v + ',' + v + ',255)';
+	}
+
+	function f(key, level, left, width, inln, c1, int) {
+		levels[level0 = level].push({level, left: left0 += left, width: width0 = width || width0,
+			color: maxdiff >= 0 ? getDiffColor(d) : getColor(palette[key & 7]),
+			title: cpool[key >>> 3],
+			details: (d ? (d > 0 ? ', +' : ', ') + d : '') + (int ? ', int=' + int : '') + (c1 ? ', c1=' + c1 : '') + (inln ? ', inln=' + inln : '')
+		});
+	}
+
+	function u(key, width, inln, c1, int) {
+		f(key, level0 + 1, 0, width, inln, c1, int)
+	}
+
+	function n(key, width, inln, c1, int) {
+		f(key, level0, width0, width, inln, c1, int)
+	}
+
+	function samples(n) {
+		return n === 1 ? '1 sample' : n.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',') + ' samples';
+	}
+
+	function pct(a, b) {
+		return a >= b ? '100' : (100 * a / b).toFixed(2);
+	}
+
+	function findFrame(frames, x) {
+		let left = 0;
+		let right = frames.length - 1;
+
+		while (left <= right) {
+			const mid = (left + right) >>> 1;
+			const f = frames[mid];
+
+			if (f.left > x) {
+				right = mid - 1;
+			} else if (f.left + f.width <= x) {
+				left = mid + 1;
+			} else {
+				return f;
+			}
+		}
+
+		if (frames[left] && (frames[left].left - x) * px < 0.5) return frames[left];
+		if (frames[right] && (x - (frames[right].left + frames[right].width)) * px < 0.5) return frames[right];
+
+		return null;
+	}
+
+	function removeStack(left, width) {
+		for (let h = 0; h < levels.length; h++) {
+			const frames = levels[h], newFrames = [];
+			for (let i = 0; i < frames.length; i++) {
+				const f = frames[i];
+				if (f.left >= left + width) {
+					f.left -= width;
+				} else if (f.left + f.width > left) {
+					if ((f.width -= width) <= 0 && h) continue;
+				}
+				newFrames.push(f);
+			}
+			levels[h] = newFrames;
+		}
+	}
+
+	function search(r) {
+		if (r === true && (r = prompt('Enter regexp to search:', '')) === null) {
+			return;
+		}
+
+		pattern = r ? RegExp(r) : undefined;
+		const matched = render(root, nav = []);
+		navIndex = -1;
+		document.getElementById('matchval').textContent = matchval = pct(matched, root.width) + '%';
+		document.getElementById('match').style.display = r ? 'inline-block' : 'none';
+	}
+
+	function render(newRoot, nav) {
+		const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg');
+
+		if (root) {
+			c.fillStyle = bg;
+			c.fillRect(0, 0, canvasWidth, canvasHeight);
+		}
+
+		root = newRoot || levels[0][0];
+		px = canvasWidth / root.width;
+
+		const x0 = root.left;
+		const x1 = x0 + root.width;
+		const marked = [];
+
+		function mark(f) {
+			return marked[f.left] || (marked[f.left] = f);
+		}
+
+		function totalMarked() {
+			let total = 0;
+			let left = 0;
+			Object.keys(marked).sort(function(a, b) { return a - b; }).forEach(function(x) {
+				if (+x >= left) {
+					const m = marked[x];
+					if (nav) nav.push(m);
+					total += m.width;
+					left = +x + m.width;
+				}
+			});
+			return total;
+		}
+
+		function drawFrame(f, y) {
+			if (f.left < x1 && f.left + f.width > x0) {
+				c.fillStyle = pattern && f.title.match(pattern) && mark(f) ? '#ee00ee' : f.color;
+				c.fillRect((f.left - x0) * px, y, f.width * px, 15);
+
+				if (f.width * px >= 21) {
+					const chars = Math.floor(f.width * px / 7);
+					const title = f.title.length <= chars ? f.title : f.title.substring(0, chars - 2) + '..';
+					c.fillStyle = '#000000';
+					c.fillText(title, Math.max(f.left - x0, 0) * px + 3, y + 12, f.width * px - 6);
+				}
+
+				if (f.level < root.level) {
+					c.fillStyle = bg + '80';
+					c.fillRect((f.left - x0) * px, y, f.width * px, 15);
+				}
+			}
+		}
+
+		for (let h = 0; h < levels.length; h++) {
+			const y = inverted ? h * 16 : canvasHeight - (h + 1) * 16;
+			const frames = levels[h];
+			for (let i = 0; i < frames.length; i++) {
+				drawFrame(frames[i], y);
+			}
+		}
+
+		return totalMarked();
+	}
+
+	function unpack(cpool) {
+		for (let i = 1; i < cpool.length; i++) {
+			cpool[i] = cpool[i - 1].substring(0, cpool[i].charCodeAt(0) - 32) + cpool[i].substring(1);
+		}
+	}
+
+	canvas.onmousemove = function() {
+		const h = Math.floor((inverted ? event.offsetY : (canvasHeight - event.offsetY)) / 16);
+		if (h >= 0 && h < levels.length) {
+			const f = findFrame(levels[h], event.offsetX / px + root.left);
+			if (f) {
+				if (f !== root) getSelection().removeAllRanges();
+				hl.style.left = (Math.max(f.left - root.left, 0) * px + canvas.offsetLeft) + 'px';
+				hl.style.width = (Math.min(f.width, root.width) * px) + 'px';
+				hl.style.top = ((inverted ? h * 16 : canvasHeight - (h + 1) * 16) + canvas.offsetTop) + 'px';
+				hl.firstChild.textContent = f.title;
+				hl.style.display = 'block';
+				canvas.title = f.title + '\n(' + samples(f.width) + f.details + ', ' + pct(f.width, levels[0][0].width) + '%)';
+				canvas.style.cursor = 'pointer';
+				canvas.onclick = function() {
+					if ((event.altKey || event.ctrlKey) && h >= root.level && h > 0) {
+						removeStack(f.left, f.width);
+						root.width > f.width ? render(root) : render();
+					} else if (f !== root) {
+						render(f);
+					}
+					canvas.onmousemove();
+				};
+				status.textContent = 'Function: ' + canvas.title;
+				status.style.display = 'inline-block';
+				return;
+			}
+		}
+		canvas.onmouseout();
+	}
+
+	canvas.onmouseout = function() {
+		hl.style.display = 'none';
+		status.style.display = 'none';
+		canvas.title = '';
+		canvas.style.cursor = '';
+		canvas.onclick = null;
+	}
+
+	canvas.ondblclick = function() {
+		getSelection().selectAllChildren(hl);
+	}
+
+	document.getElementById('inverted').onclick = function() {
+		inverted = !inverted;
+		render();
+	}
+
+	document.getElementById('search').onclick = function() {
+		search(true);
+	}
+
+	document.getElementById('reset').onclick = function() {
+		search(false);
+	}
+
+	document.getElementById('darkmode').onclick = function() {
+		const theme = document.documentElement.classList.toggle('dark') ? 'dark' : 'light';
+		try { localStorage.setItem('flame-theme', theme); } catch (ignored) {}
+		render(root);
+	}
+
+	const btnInfo = document.getElementById('info');
+	const legend = document.getElementById('legend');
+
+	btnInfo.onmouseover = function() {
+		legend.style.left = (btnInfo.offsetLeft + 24) + 'px';
+		legend.style.top = (btnInfo.offsetTop + 24) + 'px';
+		legend.style.display = 'block';
+	}
+
+	btnInfo.onmouseout = function() {
+		legend.style.display = 'none';
+	}
+
+	window.onkeydown = function(event) {
+		if ((event.ctrlKey || event.metaKey) && event.key === 'f') {
+			event.preventDefault();
+			search(true);
+			return false;
+		} else if (event.key === 'Escape') {
+			search(false);
+		} else if ((event.key === 'n' || event.key === 'N') && nav.length > 0) {
+			navIndex = (navIndex + (event.shiftKey ? nav.length - 1 : 1)) % nav.length;
+			render(nav[navIndex]);
+			document.getElementById('matchval').textContent = matchval + ' (' + (navIndex + 1) + ' of ' + nav.length + ')';
+			window.scroll(0, inverted ? root.level * 16 : canvasHeight - (root.level + 1) * 16);
+			canvas.onmousemove();
+			return false;
+		} else if (event.key === 'i') {
+			canvas.onmouseout();
+			document.getElementById('inverted').onclick();
+			return false;
+		} else if (event.key === 'd') {
+			document.getElementById('darkmode').onclick();
+			return false;
+		} else if (event.key === '0') {
+			canvas.onmouseout();
+			root = levels[0][0];
+			search(false);
+			return false;
+		}
+	}
+
+const cpool = [
+'all',
+' /usr/lib/aarch64-linux-gnu/libc.so.6',
+' ArrayKlass::array_klass',
+' C2 Runtime new_array',
+'4_nozero',
+'/instance',
+'!allTraceStorage::put',
+' G1AllocRegion::new_alloc_region_and_allocate',
+'\'ator::unsafe_max_tlab_alloc',
+'"CollectedHeap::allocate_new_tlab',
+'2ttempt_allocation_slow',
+'1new_mutator_alloc_region',
+'5region',
+'"MonitoringSupport::update_eden_size',
+'"NUMA::index_of_current_thread',
+'!etStackTraceClosure::do_thread',
+' InstanceKlass::allocate_instance',
+'8objArray',
+'/signature_name',
+' JavaThread::pd_last_frame',
+'$_sun_nio_ch_EPoll_wait',
+'0SocketDispatcher_read0',
+'Awrite0',
+'!vmtiEnv::GetClassSignature',
+'-StackTrace',
+'(Base::get_cthread_last_java_vframe',
+'2stack_trace',
+'.phase',
+'&ventCollector::is_dynamic_code_event',
+'8vm_object_alloc_event',
+'5setup_jvmti_thread_state',
+'&xport::post_sampled_object_alloc',
+'-record_sampled_internal_object_allocation',
+'%Handshake::execute',
+'%ObjectAllocEventCollector::generate_call_for_allocated',
+'%SampledObjectAllocEventCollector::start',
+'G~JvmtiSampledObjectAllocEventCollector',
+' Klass::signature_name',
+' MemAllocator::Allocation::notify_allocation_jvmti_sampler',
+'.allocate',
+'.mem_allocate',
+':_inside_tlab_slow',
+'!utatorAllocRegion::retire',
+' ObjAllocator::initialize',
+'$rrayAllocator::initialize',
+'#ectSampler::recordAllocation',
+'!opStorage::allocate',
+'!ptoRuntime::new_array_C',
+'7nozero_C',
+'1instance_C',
+' PcDescContainer::find_pc_desc_internal',
+'!rofiler::recordSample',
+' RegisterMap::RegisterMap',
+'"questHandler0_get.handleRequest',
+' ScopeDesc::decode_body',
+'+sender',
+'!tackWalker::walkVM',
+'!ymbol::as_C_string',
+' ThreadHeapSampler::sample',
+'!ypeArrayKlass::allocate_common',
+' VMMethod::id',
+' WallClock::signalHandler',
+' __clock_gettime',
+'"kernel_clock_gettime',
+')rt_sigreturn',
+' arrayof_jbyte_disjoint_arraycopy',
+')long_disjoint_arraycopy',
+'!tomic_entry_points',
+' break_stack_range',
+' clock_gettime@plt',
+'!ompiledVFrame::compiledVFrame',
+'0sender',
+'"nvertReturnVal',
+'"py_byte_f',
+'"unt_positives',
+' epoll_pwait',
+' fdval',
+'!rame::real_sender',
+' java/lang/CharacterDataLatin1.equalsIgnoreCase',
+'*String.indexOf',
+'8NonWhitespace',
+'2sBlank',
+'3Latin1',
+'1regionMatches',
+'1startsWith',
+'2ubstring',
+'0Latin1.indexOf',
+'>NonWhitespace',
+'7newString',
+'7regionMatchesCI',
+'+ystem$1.blockedOn',
+'*Thread.blockedOn',
+'*foreign/MemorySegment.ofArray',
+'*invoke/DirectMethodHandle.allocateInstance',
+'1LambdaForm$DMH.0x000000f0010cb000.newInvokeSpecial',
+'<MH.0x000000f0010c1400.invokeExact_MT',
+'1VarHandleGuards.guard_LJJ_Z',
+':Longs$FieldInstanceReadWrite.weakCompareAndSetRelease',
+'%nio/Buffer$2.acquireSession',
+'2getBufferAddress',
+'/.<init>',
+'0position',
+'0session',
+'*yteBuffer.<init>',
+'4position',
+'5ut',
+'7Buffer',
+'4wrap',
+')DirectByteBuffer.attachment',
+')HeapByteBuffer.<init>',
+'8put',
+')channels/spi/AbstractInterruptibleChannel.blockedOn',
+'>SelectableChannel.isRegistered',
+'Dor.end',
+'%util/Arrays.copyOfRange',
+'*HashMap$HashIterator.<init>',
+'?hasNext',
+'?nextNode',
+'2KeyIterator.<init>',
+'>next',
+'5Set.iterator',
+'1.clear',
+'3ontainsKey',
+'2getNode',
+'2hash',
+'2newNode',
+'2put',
+'5Val',
+'.Set.add',
+'2clear',
+'3ontains',
+'2iterator',
+'*LinkedHashMap.afterNodeInsertion',
+'0List.addLast',
+'*concurrent/ConcurrentLinkedQueue.poll',
+'5ThreadLocalRandom$Access$1.getThreadLocalRandomProbe',
+'F.getProbe',
+'5atomic/LongAdder.add',
+'Fincrement',
+'<Striped64$Cell.cas',
+'E.getProbe',
+'5locks/AbstractQueuedSynchronizer.compareAndSetState',
+';ReentrantLock$NonfairSync.initialTryLock',
+'ISync.lock',
+'H.lock',
+'Iunlock',
+'!byte_arraycopy',
+'&disjoint_arraycopy',
+'!dk/internal/foreign/AbstractMemorySegmentImpl$$Lambda.0x000000f0010a7b40.apply',
+'N.asSlice',
+'VNoCheck',
+'Olambda$toArray$0',
+'OtoArray',
+'5MappedMemorySegmentImpl.asSlice',
+'Mdup',
+'5SegmentFactories.fromArray',
+'-misc/ScopedMemoryAccess.copyMemory',
+'OInternal',
+'2Unsafe.checkNativeAddress',
+'>Offset',
+'>Pointer',
+'?rimitivePointer',
+':opyMemory',
+'CChecks',
+'9getInt',
+'-util/ArraysSupport.mismatch',
+'!int_disjoint_arraycopy',
+'!short_arraycopy',
+'\'disjoint_arraycopy',
+'!vmti_GetClassSignature',
+')StackTrace',
+' large_arrays_hashcode_boolean',
+' nmethod::scope_desc_at',
+' one/nio/http/HttpServer.handleRequest',
+'3ssion.handleParsedRequest',
+'9parseRequest',
+':rocessHttpBuffer',
+'@Read',
+'9sendResponse',
+'9writeResponse',
+'-Request.<init>',
+'5addHeader',
+'5getHeader',
+'8Method',
+'8Parameter',
+':th',
+'8RequiredParameter',
+'/sponse.<init>',
+'6addHeader',
+'6ok',
+'6toBytes',
+'(net/JavaSelector.iteratorFor',
+'9registerPendingSessions',
+'9select',
+'1ocket.read',
+'7write',
+',SelectableJavaSocket.checkTimeout',
+'.ssion$ArrayQueueItem.write',
+'3.process',
+'4read',
+'4write',
+'(server/SelectorThread.run',
+'1rver.incRequestsProcessed',
+'(util/ByteArrayBuilder.<init>',
+'>append',
+'-URLEncoder.decode',
+'.tf8.isAsciiString',
+'2length',
+'2read',
+'2startsWith',
+'2toAsciiString',
+'2write',
+'!opDesc::klass',
+'!s::javaTimeMillis',
+',Nanos',
+' pthread_mutex_unlock@plt',
+' read@plt',
+'!u/vk/itmo/test/reference/dao/ReferenceDao.get',
+'>SSTable.entryBinarySearch',
+'Fget',
+'>TableSet.get',
+'0solution/HttpServerImpl.get',
+'HtoMs',
+' sun/nio/ch/EPoll.getEvents',
+'1wait',
+'0SelectorImpl.doSelect',
+'=processEvents',
+'DUpdateQueue',
+'+IOUtil.acquireScope',
+'2bufferAddress',
+'2read',
+'6IntoNativeBuffer',
+'2write',
+'7FromNativeBuffer',
+'+SelectionKeyImpl.translateAndSetReadyOps',
+'1orImpl.end',
+'8lockAndDoSelect',
+'8processDeregisterQueue',
+'?ReadyEvents',
+'8select',
+',ocketChannelImpl.implRead',
+'AWrite',
+'=read',
+'=translateAndSetReadyOps',
+'=write',
+'1Dispatcher.read',
+'@0',
+'<write',
+'A0',
+'+Util$2.clear',
+'2iterator',
+'0BufferCache.get',
+'/.getTemporaryDirectBuffer',
+'0offerFirstTemporaryDirectBuffer',
+'0unwrapIfAlignedSlice',
+'!yscall',
+' unknown',
+'"safe_arraycopy',
+' vframe::java_sender',
+'(sender',
+'(vframe',
+' write',
+'%@plt',
+' zero_blocks'
+];
+unpack(cpool);
+
+n(3,8033)
+u(531,2)
+n(547,4)
+u(492,3)
+n(2051,1)
+u(499)
+f(1179,1,1,3)
+n(1609,8024)
+f(1545,2,12,468)
+u(1530,13)
+f(930,4,2,3)
+n(954,7)
+u(938)
+f(2002,4,7,1)
+u(1050)
+u(962)
+u(946)
+u(922)
+f(1538,3,1)
+u(1074)
+f(1716,3,1,58)
+f(499,4,1,54)
+u(507)
+f(555,4,54,3)
+f(1914,3,3,388)
+u(1890)
+f(1801,5,4,384)
+f(1793,6,4,291)
+f(163,7,2,289)
+f(603,8,9,280)
+f(11,9,1,279)
+f(11,10,4,275)
+u(11,274)
+n(515,1)
+u(492)
+u(412)
+u(452)
+f(1810,6,1,35)
+u(1786,1)
+u(1314)
+f(1906,7,1,34)
+u(1026,31)
+u(1010)
+u(994,1)
+n(1017,30)
+f(1002,11,6,1)
+u(43)
+u(396)
+u(132)
+u(316)
+u(308)
+u(292)
+u(276)
+u(252)
+u(364)
+u(412)
+u(1363)
+u(196)
+u(268)
+u(268)
+u(124)
+u(212)
+u(212)
+u(2068)
+u(572)
+u(444)
+u(436)
+f(1058,11,1,23)
+f(1042,8,23,2)
+u(978)
+u(986)
+f(1874,8,2,1)
+u(1946)
+f(1818,6,1,48)
+n(1882,3)
+u(906)
+u(890)
+u(722)
+u(730)
+f(1898,6,3)
+f(898,7,2,1)
+f(1994,3,1,8)
+u(1034)
+u(970)
+f(1585,2,8,7544)
+f(1418,3,2,7522)
+f(1409,4,14,6684)
+f(1394,5,5,6602)
+f(1066,6,4,1)
+n(1385,6597)
+f(425,7,19,6573)
+f(1426,8,1,5286)
+f(1434,9,3,5273)
+u(1521,120)
+f(523,11,15,2)
+n(1626,7)
+u(27)
+u(380)
+f(476,14,1,6)
+u(316)
+u(308,5)
+u(284,1)
+u(244)
+u(236)
+f(292,17,1,3)
+u(276)
+u(252)
+u(364)
+u(52,1)
+n(412,2)
+u(1363)
+u(196)
+u(268)
+u(268)
+u(124)
+u(212)
+u(212)
+u(2068)
+u(572)
+u(2076,1)
+u(564)
+u(1380)
+f(2084,31,1)
+u(420)
+f(468,17,1)
+u(260)
+u(372)
+u(539)
+f(324,16,1)
+u(332)
+u(76)
+u(84)
+u(1723)
+f(1634,11,1,83)
+u(1658,46)
+f(1179,13,32,14)
+f(587,14,7,7)
+f(1690,12,7,37)
+u(1690)
+f(2107,11,37,13)
+f(1601,10,13,5153)
+u(1602)
+u(1578)
+u(1562)
+u(1954)
+u(1930)
+u(1154,47)
+f(1708,17,4,43)
+f(499,18,2,40)
+f(507,19,1,39)
+f(555,18,39,1)
+f(1858,16,1,5106)
+u(1858)
+u(1866)
+u(1978)
+f(1179,20,15,2)
+f(587,21,1,1)
+f(1331,20,1)
+n(1347,4)
+f(587,21,2,2)
+f(1985,20,2,5081)
+f(179,21,6,5073)
+f(11,22,6,5065)
+f(11,23,11,5054)
+f(11,24,3,5046)
+n(492,4)
+n(515,1)
+u(492)
+u(412)
+u(452)
+u(484)
+f(2091,22,1)
+n(2099)
+f(579,21,1,2)
+f(2059,20,2,3)
+f(1458,9,3)
+u(666)
+f(714,11,1,2)
+f(626,12,1,1)
+f(1466,9,1)
+n(1506,4)
+n(1618,2)
+u(1106)
+u(1098)
+u(1114,1)
+u(770)
+u(778)
+f(1122,12,1)
+u(1082)
+u(1090)
+f(1490,8,1,30)
+u(1474)
+f(634,10,1,2)
+u(690)
+f(674,10,2,3)
+u(1322)
+f(682,10,3,6)
+u(682)
+u(706)
+u(43,1)
+u(396)
+u(132)
+u(316)
+u(308)
+u(292)
+u(276)
+u(252)
+u(412)
+f(914,13,1,5)
+f(35,14,1,3)
+u(388)
+u(476)
+u(316)
+u(308)
+u(292)
+u(276)
+u(252)
+u(364)
+u(412,1)
+u(2043)
+f(1355,23,1,2)
+u(188,1)
+u(300)
+f(220,24,1)
+f(1179,14,1)
+f(1641,10,1,18)
+f(634,11,1,17)
+u(658)
+f(1769,8,17,1256)
+f(650,9,1,60)
+u(642)
+u(698)
+f(1179,12,29,13)
+f(587,13,7,6)
+f(1339,12,6,1)
+n(1347,2)
+n(2059,1)
+n(2107,14)
+f(1218,9,14,4)
+u(1218)
+u(1186)
+u(1210)
+u(27)
+u(380)
+u(476)
+u(316)
+u(308,1)
+u(292)
+u(276)
+u(252)
+u(364)
+u(412)
+u(1363)
+u(196)
+u(268)
+u(268)
+u(124)
+u(212)
+u(204)
+u(156)
+f(324,17,1,2)
+u(332)
+f(68,19,1,1)
+u(116)
+f(356,17,1)
+u(11)
+f(1514,9,1,2)
+u(1498)
+u(27)
+u(380)
+u(140)
+u(316)
+u(308,1)
+u(284)
+u(244)
+u(228)
+f(324,15,1)
+u(332)
+u(76)
+u(84)
+u(340)
+u(108)
+f(1738,9,1,1188)
+u(1738)
+f(531,11,5,3)
+n(595,1)
+n(1761,1179)
+f(1754,12,3,1176)
+u(43,1)
+u(396)
+u(132)
+u(316)
+u(324)
+u(332)
+u(76)
+u(84)
+u(60)
+u(92)
+u(100)
+f(1226,13,1,954)
+u(1226)
+u(1194)
+u(1202)
+u(1234)
+u(1234)
+f(1746,13,954,221)
+f(1778,9,221,1)
+u(1778)
+u(738)
+u(1242)
+u(43)
+u(396)
+u(132)
+u(316)
+u(308)
+u(292)
+u(276)
+u(252)
+u(364)
+u(1355)
+u(188)
+u(148)
+u(460)
+f(531,7,1)
+n(1371,2)
+n(1482)
+u(682)
+u(706)
+u(914)
+u(35)
+u(388)
+u(476)
+u(316)
+u(308)
+u(292)
+u(276)
+u(252)
+u(364)
+u(412)
+u(1363)
+u(196)
+u(268)
+u(268)
+u(124)
+u(212)
+u(212)
+u(2068)
+u(572)
+u(2076)
+u(564,1)
+u(2084)
+f(620,31,1)
+f(1402,5,1,25)
+f(43,6,5,2)
+u(396)
+u(132)
+u(316)
+u(308,1)
+u(292)
+u(276)
+u(252)
+u(364)
+u(1355)
+u(188)
+u(148)
+f(348,10,1)
+f(1442,6,1,3)
+f(27,7,1,1)
+u(380)
+u(140)
+u(20)
+f(633,7,1)
+u(658)
+f(1665,6,1,11)
+f(1666,7,2,9)
+u(1650,2)
+n(1682,7)
+f(762,9,4,1)
+u(754)
+u(746)
+u(43)
+u(396)
+u(132)
+u(316)
+u(308)
+u(292)
+u(276)
+u(252)
+u(364)
+u(412)
+u(1363)
+u(196)
+u(268)
+u(268)
+u(124)
+u(212)
+u(212)
+u(2068)
+u(572)
+u(2076)
+u(564)
+u(1380)
+u(404)
+f(1171,9,1)
+n(2059)
+f(1673,6,1,4)
+f(1450,5,4,8)
+f(1171,6,2,1)
+n(1179)
+n(2059,4)
+f(1458,5,4,5)
+n(1666,39)
+u(1666)
+u(1650,37)
+n(1682,2)
+u(27,1)
+u(380)
+u(476)
+u(316)
+u(308)
+u(292)
+u(276)
+u(252)
+u(364)
+u(1355)
+u(1700)
+f(762,8,1)
+u(754)
+u(746)
+u(43)
+u(396)
+u(132)
+u(316)
+u(308)
+u(292)
+u(276)
+u(252)
+u(364)
+u(412)
+u(1363)
+u(196)
+u(268)
+u(268)
+u(124)
+u(212)
+u(212)
+u(2068)
+u(572)
+u(2084)
+u(420)
+f(1594,4,1,824)
+u(1554)
+u(858,3)
+u(874)
+u(826)
+u(802)
+u(834)
+u(834)
+u(810)
+f(1570,6,3,1)
+n(1938,820)
+u(1922)
+u(1154,3)
+u(1146)
+f(1138,10,2,1)
+u(1130)
+f(1162,8,1)
+n(1842,816)
+u(1842)
+u(882,25)
+u(842)
+u(834,1)
+u(810)
+f(850,12,1,24)
+u(1250)
+u(1258)
+u(1298)
+f(531,16,2,1)
+n(1171,3)
+n(1179,5)
+n(1306,7)
+u(1290)
+u(1282)
+u(1265,5)
+n(1273,2)
+f(2059,16,2,6)
+f(1850,10,6,787)
+u(1826,1)
+u(786)
+u(818)
+f(1834,11,1)
+u(794)
+f(1962,11,1,785)
+f(1969,12,1,784)
+f(171,13,5,776)
+f(11,14,2,769)
+u(11)
+f(11,16,3,765)
+n(515,1)
+u(492)
+u(412)
+u(452)
+f(611,14,1,3)
+n(1731,2)
+f(579,13,2,3)
+f(2018,10,3)
+f(2010,11,2,1)
+f(2026,10,1)
+u(2034)
+u(866)
+f(1708,3,1,20)
+u(499,19)
+u(507)
+f(555,4,19,1)
+
+search();
+</script></body></html>

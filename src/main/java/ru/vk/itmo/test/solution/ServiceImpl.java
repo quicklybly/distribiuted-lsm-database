@@ -11,7 +11,9 @@ import ru.vk.itmo.test.reference.dao.ReferenceDao;
 
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import static java.lang.System.nanoTime;
 
@@ -22,9 +24,19 @@ public class ServiceImpl implements Service {
     private static final long DEFAULT_FLUSH_THRESHOLD_MB = 16;
     private static final long FLUSH_THRESHOLD_BYTES = flushThresholdBytes();
 
+    private static final int WORKERS = intEnv("WORKERS", 2 * Runtime.getRuntime().availableProcessors());
+    // 0: one-nio default, a selector per available processor
+    private static final int SELECTORS = intEnv("SELECTORS", 0);
+    private static final int QUEUE_CAPACITY = intEnv("QUEUE_CAPACITY", 1024);
+    private static final QueueType QUEUE_TYPE = queueType();
+    // Max time a request may wait in the queue, 0: no limit
+    private static final int QUEUE_TIMEOUT_MS = intEnv("QUEUE_TIMEOUT_MS", 1000);
+
     private final ServiceConfig config;
     private Dao<MemorySegment, Entry<MemorySegment>> dao;
     private HttpServerImpl server;
+    private RequestExecutor executor;
+    private CompletableFuture<Void> stopping = CompletableFuture.completedFuture(null);
 
     public ServiceImpl(ServiceConfig config) {
         this.config = config;
@@ -36,30 +48,76 @@ public class ServiceImpl implements Service {
         return thresholdMb << 20;
     }
 
+    private static int intEnv(String name, int defaultValue) {
+        final String value = System.getenv(name);
+        return value == null || value.isBlank() ? defaultValue : Integer.parseInt(value.trim());
+    }
+
+    private static QueueType queueType() {
+        final String value = System.getenv("QUEUE_TYPE");
+        return value == null || value.isBlank()
+            ? QueueType.TRANSFER
+            : QueueType.valueOf(value.trim().toUpperCase(Locale.ROOT));
+    }
+
+    private static RequestExecutor createExecutor() {
+        return WORKERS == 0 ? null : new RequestExecutor(WORKERS, QUEUE_TYPE, QUEUE_CAPACITY, QUEUE_TIMEOUT_MS);
+    }
+
     @Override
     public CompletableFuture<Void> start() throws IOException {
         final var daoConfig = new Config(config.workingDir(), FLUSH_THRESHOLD_BYTES);
         dao = new ReferenceDao(daoConfig);
-        server = new HttpServerImpl(config, dao);
+        executor = createExecutor();
+        log.info("Selectors: {}, workers: {}, queue: {} x {}, queue timeout: {} ms",
+            SELECTORS == 0 ? "default" : SELECTORS, WORKERS, QUEUE_TYPE, QUEUE_CAPACITY, QUEUE_TIMEOUT_MS);
+        server = new HttpServerImpl(config, dao, executor, SELECTORS);
         server.start();
         return CompletableFuture.completedFuture(null);
     }
 
     @Override
-    public CompletableFuture<Void> stop() throws IOException {
+    public CompletableFuture<Void> stop() {
         if (server == null) {
-            return CompletableFuture.completedFuture(null);
+            return stopping;
         }
-        server.stop();
+        final var stoppedServer = server;
+        final var stoppedExecutor = executor;
+        final var stoppedDao = dao;
         server = null;
-
-        final long startNanos = nanoTime();
-        log.info("Compacting on shutdown");
-        dao.compact();
-        dao.close();
+        executor = null;
         dao = null;
-        log.info("DAO closed in {} ms", (nanoTime() - startNanos) / 1_000_000);
 
-        return CompletableFuture.completedFuture(null);
+        stopping = CompletableFuture.runAsync(() -> stopAll(stoppedServer, stoppedExecutor, stoppedDao));
+        return stopping;
+    }
+
+    private static void stopAll(
+        HttpServerImpl server,
+        RequestExecutor executor,
+        Dao<MemorySegment, Entry<MemorySegment>> dao
+    ) {
+        // dao should be closed in order not to lose memtable
+        try {
+            server.stop();
+        } finally {
+            try {
+                if (executor != null) {
+                    executor.stop();
+                }
+            } finally {
+                closeDao(dao);
+            }
+        }
+    }
+
+    private static void closeDao(Dao<MemorySegment, Entry<MemorySegment>> dao) {
+        final long startNanos = nanoTime();
+        try {
+            dao.close();
+        } catch (IOException e) {
+            throw new CompletionException(e);
+        }
+        log.info("DAO closed in {} ms", (nanoTime() - startNanos) / 1_000_000);
     }
 }
