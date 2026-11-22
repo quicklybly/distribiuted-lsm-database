@@ -95,7 +95,7 @@ class HttpServerImplTest {
         final String a = "http://localhost:" + freePort();
         final String b = "http://localhost:" + freePort();
         final List<String> urls = List.of(a, b);
-        final ShardingStrategy sharding = key -> key.startsWith("b") ? b : a;
+        final ShardingStrategy sharding = (key, n) -> List.of(key.startsWith("b") ? b : a);
         final Node nodeA = start(a, urls, sharding, dir.resolve("a"), 1);
         final Node nodeB = start(b, urls, sharding, dir.resolve("b"), workersOfB);
         return new Cluster(nodeA, nodeB);
@@ -107,23 +107,25 @@ class HttpServerImplTest {
         final BlockingDao dao = new BlockingDao();
         final RequestExecutor workerPool = new RequestExecutor("worker", workers, QueueType.TRANSFER, 8, 0, 10_000);
         final RequestExecutor coordinators = new RequestExecutor("coordinator", 1, QueueType.TRANSFER, 8, 0, 10_000);
-        final ClusterRouter router = new ClusterRouter(sharding, cluster, url,
+        final ClusterRouter router = new ClusterRouter(cluster, url,
                 node -> new OneNioNodeClient(node, 1, PROXY_TIMEOUT_MS), PROXY_TIMEOUT_MS);
-        final RecordingServer server = new RecordingServer(new ServiceConfig(port, url, cluster, dir), dao,
-                workerPool, coordinators, router);
+        final LocalReplica local = new LocalReplica(dao);
+        final ReplicaCoordinator coordinator = new ReplicaCoordinator(sharding, url, router, local, workerPool);
+        final RecordingServer server = new RecordingServer(new ServiceConfig(port, url, cluster, dir), coordinator,
+                local, workerPool, coordinators);
         server.start();
         return new Node(url, server, workerPool, coordinators, router, dao);
     }
 
     private static HttpRequest get(Node node, String key) {
-        return HttpRequest.newBuilder(URI.create(node.url() + "/v0/entity?id=" + key))
+        return HttpRequest.newBuilder(URI.create(node.url() + "/v0/entity?id=" + key + "&ack=1&from=1"))
                 .timeout(PROBE_TIMEOUT)
                 .GET()
                 .build();
     }
 
     private static HttpRequest put(Node node, String key) {
-        return HttpRequest.newBuilder(URI.create(node.url() + "/v0/entity?id=" + key))
+        return HttpRequest.newBuilder(URI.create(node.url() + "/v0/entity?id=" + key + "&ack=1&from=1"))
                 .PUT(HttpRequest.BodyPublishers.ofString("value"))
                 .build();
     }
@@ -162,12 +164,12 @@ class HttpServerImplTest {
 
         RecordingServer(
                 ServiceConfig config,
-                BlockingDao dao,
+                ReplicaCoordinator coordinator,
+                LocalReplica local,
                 RequestExecutor workers,
-                RequestExecutor coordinators,
-                ClusterRouter router
+                RequestExecutor coordinators
         ) throws IOException {
-            super(config, dao, workers, coordinators, router, 1);
+            super(config, coordinator, local, workers, coordinators, 1);
         }
 
         @Override

@@ -11,7 +11,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import ru.vk.itmo.test.solution.client.NodeClient;
 import ru.vk.itmo.test.solution.client.OneNioNodeClient;
-import ru.vk.itmo.test.solution.sharding.ShardingStrategy;
 
 import java.io.IOException;
 import java.net.ServerSocket;
@@ -19,7 +18,6 @@ import java.net.URI;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -31,7 +29,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ClusterRouterTest {
@@ -60,37 +57,19 @@ class ClusterRouterTest {
     }
 
     @Test
-    void localWhenSelfOwnsKey() {
-        assertEquals(Optional.empty(), router(k -> SELF).remoteOwner("k", get("k")));
-    }
-
-    @Test
-    void remoteWhenOtherNodeOwnsKey() {
-        assertEquals(Optional.of(other), router(k -> other).remoteOwner("k", get("k")));
-    }
-
-    @Test
-    void localWhenRequestAlreadyProxied() {
-        final Request request = get("k");
-        request.addHeader("X-Proxied: 1");
-        assertEquals(Optional.empty(), router(k -> other).remoteOwner("k", request));
-    }
-
-    @Test
-    void forwardsMethodUriBodyAndMarker() {
+    void forwardsMethodUriAndBody() {
         stub.reply = new Response(Response.CREATED, Response.EMPTY);
-        final Response response = router(k -> other).forward(other, put("/v0/entity?id=k", new byte[]{1, 2, 3}));
+        final Response response = router().forward(other, put("/v0/entity?id=k", new byte[]{1, 2, 3}));
         assertEquals(201, response.getStatus());
         assertEquals(Request.METHOD_PUT, stub.last.getMethod());
         assertEquals("/v0/entity?id=k", stub.last.getURI());
         assertArrayEquals(new byte[]{1, 2, 3}, stub.last.getBody());
-        assertNotNull(stub.last.getHeader("X-Proxied:"));
     }
 
     @Test
     void forwardsEmptyBody() {
         stub.reply = new Response(Response.CREATED, Response.EMPTY);
-        router(k -> other).forward(other, put("/v0/entity?id=k", new byte[0]));
+        router().forward(other, put("/v0/entity?id=k", new byte[0]));
         assertArrayEquals(new byte[0], stub.last.getBody());
     }
 
@@ -99,26 +78,26 @@ class ClusterRouterTest {
         final byte[] big = new byte[60_000];
         ThreadLocalRandom.current().nextBytes(big);
         stub.reply = Response.ok(big);
-        final Response response = router(k -> other).forward(other, put("/v0/entity?id=k", big));
+        final Response response = router().forward(other, put("/v0/entity?id=k", big));
         assertArrayEquals(big, stub.last.getBody());
         assertArrayEquals(big, response.getBody());
     }
 
     @Test
     void badGatewayWhenOwnerIsDown() {
-        assertEquals(502, router(k -> down).forward(down, get("k")).getStatus());
+        assertEquals(502, router().forward(down, get("k")).getStatus());
     }
 
     @Test
     void gatewayTimeoutWhenOwnerIsSlow() {
         stub.delayMillis = 1_000;
-        assertEquals(504, router(k -> other).forward(other, get("k")).getStatus());
+        assertEquals(504, router().forward(other, get("k")).getStatus());
     }
 
     @Test
     void failsFastAfterTimeout() {
         stub.delayMillis = 1_000;
-        final ClusterRouter router = router(k -> other);
+        final ClusterRouter router = router();
         assertEquals(504, router.forward(other, get("k")).getStatus());
 
         final long start = System.nanoTime();
@@ -128,27 +107,25 @@ class ClusterRouterTest {
 
     @Test
     void skipsFailedOwnerUntilBackoffPasses() throws Exception {
-        final ClusterRouter router = router(k -> down);
-        assertEquals(502, router.forward(down, get("k")).getStatus());
-        final StubServer revived = revive(down);
-        try {
-            assertEquals(503, router.forward(down, get("k")).getStatus());
-            assertEquals(0, revived.requests.get());
+        stub.delayMillis = 300;
+        final ClusterRouter router = router();
+        assertEquals(504, router.forward(other, get("k")).getStatus());
+        stub.delayMillis = 0;
 
-            Thread.sleep(300);
-            assertEquals(200, router.forward(down, get("k")).getStatus());
-            assertEquals(200, router.forward(down, get("k")).getStatus());
-        } finally {
-            revived.stop();
-        }
+        assertEquals(503, router.forward(other, get("k")).getStatus());
+        assertEquals(1, stub.requests.get());
+
+        Thread.sleep(300);
+        assertEquals(200, router.forward(other, get("k")).getStatus());
+        assertEquals(200, router.forward(other, get("k")).getStatus());
     }
 
     @Test
     void probesFailedOwnerWithOneRequest() throws Exception {
-        final ClusterRouter router = router(k -> down);
-        assertEquals(502, router.forward(down, get("k")).getStatus());
-        final StubServer revived = revive(down);
-        revived.delayMillis = 100;
+        stub.delayMillis = 300;
+        final ClusterRouter router = router();
+        assertEquals(504, router.forward(other, get("k")).getStatus());
+        stub.delayMillis = 100;
         final ExecutorService clients = Executors.newFixedThreadPool(4);
         try {
             Thread.sleep(300);
@@ -157,7 +134,7 @@ class ClusterRouterTest {
             for (int i = 0; i < 4; i++) {
                 statuses.add(clients.submit(() -> {
                     go.await();
-                    return router.forward(down, get("k")).getStatus();
+                    return router.forward(other, get("k")).getStatus();
                 }));
             }
             go.countDown();
@@ -167,9 +144,21 @@ class ClusterRouterTest {
             }
             Collections.sort(results);
             assertEquals(List.of(200, 503, 503, 503), results);
-            assertEquals(1, revived.requests.get());
+            assertEquals(2, stub.requests.get());
         } finally {
             clients.shutdownNow();
+        }
+    }
+
+    @Test
+    void refusedConnectionKeepsNodeAvailable() throws Exception {
+        final ClusterRouter router = router();
+        assertEquals(502, router.forward(down, get("k")).getStatus());
+        final StubServer revived = revive(down);
+        try {
+            assertEquals(200, router.forward(down, get("k")).getStatus());
+            assertEquals(1, revived.requests.get());
+        } finally {
             revived.stop();
         }
     }
@@ -177,7 +166,7 @@ class ClusterRouterTest {
     @Test
     void localClientFailureKeepsOwnerAvailable() {
         final AtomicInteger calls = new AtomicInteger();
-        router = new ClusterRouter(k -> other, List.of(SELF, other), SELF, url -> new NodeClient() {
+        router = new ClusterRouter(List.of(SELF, other), SELF, url -> new NodeClient() {
             @Override
             public Response invoke(Request request, String... headers) {
                 if (calls.getAndIncrement() == 0) {
@@ -195,8 +184,8 @@ class ClusterRouterTest {
         assertEquals(200, router.forward(other, get("k")).getStatus());
     }
 
-    private ClusterRouter router(ShardingStrategy sharding) {
-        router = new ClusterRouter(sharding, List.of(SELF, other, down), SELF,
+    private ClusterRouter router() {
+        router = new ClusterRouter(List.of(SELF, other, down), SELF,
                 url -> new OneNioNodeClient(url, 4, 200), 200);
         return router;
     }

@@ -1,0 +1,30 @@
+services=node1 node2 node3 load=put ack=default from=default fail=none fail_node=
+flush_threshold_mb=128 gc=g1p10 mem_limit=4g heap=2g cpus=4
+hl-node1: cpuset=0-3
+hl-node2: cpuset=4-7
+hl-node3: cpuset=8-11
+workers=8 coordinators=16 queue_capacity=default queue_type=default queue_timeout_ms=default selectors=default vnodes=default proxy_timeout_ms=default
+git_head=da6babb src_hash=f57a0fb645ebbe85caf3dcc785d48147
+connections=96 threads=6 wrk_mode=docker wrk_cpuset=12-15 nodes=node1:8080,node2:8080,node3:8080
+warmup=1m compact_first=default
+hl-node1: sstables_and_size_before=1 161M
+hl-node2: sstables_and_size_before=1 161M
+hl-node3: sstables_and_size_before=1 161M
+hl-node1: sstables_and_size_after=3 460M
+hl-node2: sstables_and_size_after=3 460M
+hl-node3: sstables_and_size_after=3 460M
+hl-node1: Requests: proxied 4797934, proxy failures 0, rejected 0
+hl-node1: Pool coordinator: rejected by full queue: 0, expired in queue: 0
+hl-node1: Pool worker: rejected by full queue: 0, expired in queue: 0
+hl-node1: unavailable_events=0
+hl-node1: shutdown: DAO closed in 968 ms
+hl-node2: Requests: proxied 4797940, proxy failures 0, rejected 0
+hl-node2: Pool coordinator: rejected by full queue: 0, expired in queue: 0
+hl-node2: Pool worker: rejected by full queue: 0, expired in queue: 0
+hl-node2: unavailable_events=0
+hl-node2: shutdown: DAO closed in 999 ms
+hl-node3: Requests: proxied 4797992, proxy failures 0, rejected 0
+hl-node3: Pool coordinator: rejected by full queue: 0, expired in queue: 0
+hl-node3: Pool worker: rejected by full queue: 0, expired in queue: 0
+hl-node3: unavailable_events=0
+hl-node3: shutdown: DAO closed in 1000 ms

@@ -92,14 +92,17 @@ public class ServiceImpl implements Service {
         workers = createExecutor("worker", WORKERS);
         coordinators = createExecutor("coordinator", COORDINATORS);
         router = new ClusterRouter(
-            sharding, config.clusterUrls(), config.selfUrl(),
+            config.clusterUrls(), config.selfUrl(),
             url -> new OneNioNodeClient(url, Math.max(1, COORDINATORS), PROXY_TIMEOUT_MS), PROXY_TIMEOUT_MS
         );
         log.info("Selectors: {}, workers: {}, coordinators: {}, queue: {} x {}, queue timeout: {} ms, "
                 + "vnodes: {}, proxy timeout: {} ms",
             SELECTORS == 0 ? "default" : SELECTORS, WORKERS, COORDINATORS, QUEUE_TYPE, QUEUE_CAPACITY,
             QUEUE_TIMEOUT_MS, VNODES, PROXY_TIMEOUT_MS);
-        server = new HttpServerImpl(config, dao, workers, coordinators, router, SELECTORS);
+        final LocalReplica local = new LocalReplica(dao);
+        final ReplicaCoordinator coordinator =
+            new ReplicaCoordinator(sharding, config.selfUrl(), router, local, workers);
+        server = new HttpServerImpl(config, coordinator, local, workers, coordinators, SELECTORS);
         server.start();
         return CompletableFuture.completedFuture(null);
     }

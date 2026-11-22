@@ -55,7 +55,7 @@ services:
     environment:
       <<: *server-env
       SELF_URL: http://node1:8080
-      CLUSTER_URLS: http://node1:8080,http://node2:8080
+      CLUSTER_URLS: ${CLUSTER_URLS:-http://node1:8080,http://node2:8080}
     volumes:
       - node1-data:/var/lib/highload
     cpuset: ${NODE1_CPUSET:-0-3}
@@ -69,10 +69,24 @@ services:
     environment:
       <<: *server-env
       SELF_URL: http://node2:8080
-      CLUSTER_URLS: http://node1:8080,http://node2:8080
+      CLUSTER_URLS: ${CLUSTER_URLS:-http://node1:8080,http://node2:8080}
     volumes:
       - node2-data:/var/lib/highload
     cpuset: ${NODE2_CPUSET:-4-7}
+
+  node3:
+    <<: *server
+    profiles: [cluster]
+    container_name: hl-node3
+    ports:
+      - "8083:8080"
+    environment:
+      <<: *server-env
+      SELF_URL: http://node3:8080
+      CLUSTER_URLS: ${CLUSTER_URLS:-http://node1:8080,http://node2:8080,http://node3:8080}
+    volumes:
+      - node3-data:/var/lib/highload
+    cpuset: ${NODE3_CPUSET:-8-11}
 
   # docker compose --profile load run --rm -T wrk <args>
   wrk:
@@ -84,6 +98,8 @@ services:
     environment:
       KEYSPACE: ${KEYSPACE:-1000000}
       NODES: ${NODES:-}
+      ACK: ${ACK:-}
+      FROM: ${FROM:-}
     volumes:
       - ${WRK_DIR:-./reports/hw2/wrk}:/wrk:ro
     cpuset: ${WRK_CPUSET:-4-11}
@@ -92,3 +108,4 @@ volumes:
   data:
   node1-data:
   node2-data:
+  node3-data:

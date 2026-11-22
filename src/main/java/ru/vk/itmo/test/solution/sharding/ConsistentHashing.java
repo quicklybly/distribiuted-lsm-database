@@ -1,14 +1,17 @@
 package ru.vk.itmo.test.solution.sharding;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Objects;
 
 public final class ConsistentHashing implements ShardingStrategy {
 
     private final HashFunction hashFunction;
+    private final int nodeCount;
     private final long[] points;
     private final String[] owners;
 
@@ -46,13 +49,24 @@ public final class ConsistentHashing implements ShardingStrategy {
         }
         this.points = Arrays.copyOf(sortedPoints, size);
         this.owners = Arrays.copyOf(sortedOwners, size);
+        this.nodeCount = new HashSet<>(Arrays.asList(owners)).size();
     }
 
     @Override
-    public String ownerOf(String key) {
+    public List<String> replicasOf(String key, int count) {
+        if (count < 1 || count > nodeCount) {
+            throw new IllegalArgumentException("Replica count must be in [1, " + nodeCount + "]: " + count);
+        }
         final int found = Arrays.binarySearch(points, hashFunction.hash(key));
-        final int index = found >= 0 ? found : -found - 1;
-        return owners[index == points.length ? 0 : index];
+        final int start = found >= 0 ? found : -found - 1;
+        final List<String> replicas = new ArrayList<>(count);
+        for (int step = 0; replicas.size() < count; step++) {
+            final String owner = owners[(start + step) % points.length];
+            if (!replicas.contains(owner)) {
+                replicas.add(owner);
+            }
+        }
+        return replicas;
     }
 
     private record VirtualNode(long point, String node) {

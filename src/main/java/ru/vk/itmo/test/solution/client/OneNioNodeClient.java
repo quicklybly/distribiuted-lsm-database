@@ -8,6 +8,7 @@ import one.nio.net.ConnectionString;
 import one.nio.pool.PoolException;
 
 import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.util.concurrent.RejectedExecutionException;
 
 import static one.nio.http.Response.EMPTY;
@@ -38,6 +39,11 @@ public final class OneNioNodeClient implements NodeClient {
         } catch (PoolException e) {
             if (e.getCause() == null) {
                 throw new RejectedExecutionException(e);
+            }
+            if (e.getCause() instanceof SocketTimeoutException) {
+                final SocketTimeoutException timeout = new SocketTimeoutException(e.getMessage());
+                timeout.initCause(e);
+                throw timeout;
             }
             throw new IOException(e);
         } catch (HttpException e) {
