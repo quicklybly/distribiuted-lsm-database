@@ -1,14 +1,12 @@
 package ru.vk.itmo.test.solution.client;
 
-import one.nio.http.Request;
-import one.nio.http.Response;
-
 import java.io.Closeable;
-import java.io.IOException;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 
 public interface NodeClient extends Closeable {
 
-    Response invoke(Request request, String... headers) throws IOException, InterruptedException;
+    CompletableFuture<ReplicaReply> invoke(String node, String method, String uri, Optional<byte[]> body);
 
     @Override
     void close();

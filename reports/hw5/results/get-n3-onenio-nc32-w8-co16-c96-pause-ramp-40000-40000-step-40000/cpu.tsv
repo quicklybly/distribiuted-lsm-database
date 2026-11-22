@@ -1,0 +1,4 @@
+container	target_rps	cg_cores	cg_user	cg_sys	throttled_ms	cpuset_cores	cpuset_user	cpuset_sys	cpuset_irq	cs_vol_k/s	cs_invol_k/s
+hl-node1	40000	0.03	0.02	0.01	0	0.04	0.02	0.01	0.01	0.2	0.0
+hl-node2	40000	0.03	0.02	0.01	0	0.03	0.02	0.01	0.00	0.2	0.0
+total	40000	0.06	0.04	0.02	0	0.07	0.04	0.02	0.01	0.40	0.00

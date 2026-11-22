@@ -1,0 +1,7 @@
+container	target_rps	current_mb	anon_mb	file_mb	file_dirty_mb	majfault	refault_file
+hl-node1	40000	2347	2295	40	0	123	12529
+hl-node1	80000	2362	2327	23	0	193	46322
+hl-node2	40000	2316	2272	32	0	36	2
+hl-node2	80000	2318	2305	2	0	47	47116
+hl-node3	40000	2306	2276	19	0	27	2
+hl-node3	80000	2325	2311	4	0	44	46457

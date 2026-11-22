@@ -9,7 +9,8 @@ import org.junit.jupiter.api.io.TempDir;
 import ru.vk.itmo.ServiceConfig;
 import ru.vk.itmo.dao.Dao;
 import ru.vk.itmo.dao.Entry;
-import ru.vk.itmo.test.solution.client.OneNioNodeClient;
+import ru.vk.itmo.test.solution.breaker.CircuitBreaker;
+import ru.vk.itmo.test.solution.client.JdkNodeClient;
 import ru.vk.itmo.test.solution.sharding.ShardingStrategy;
 
 import java.io.IOException;
@@ -43,24 +44,46 @@ class HttpServerImplTest {
     private final HttpClient client = HttpClient.newHttpClient();
 
     @Test
-    void coordinatorAnswersClient(@TempDir Path dir) throws Exception {
+    void localReplyAnswersClientWithoutWaitingThread(@TempDir Path dir) throws Exception {
         try (Cluster cluster = cluster(dir, 1)) {
             assertEquals(HTTP_NOT_FOUND, status(get(cluster.a(), "a1")));
 
             assertEquals(List.of("worker-1"), List.copyOf(cluster.a().dao().readers));
-            assertEquals(List.of("coordinator-1"), List.copyOf(cluster.a().server().writers));
+            assertWriter(cluster.a(), "(worker|coordinator)-1");
         }
     }
 
     @Test
-    void storageThreadAnswersForwardedRequest(@TempDir Path dir) throws Exception {
+    void remoteReplyAnswersClientOnCommonPool(@TempDir Path dir) throws Exception {
         try (Cluster cluster = cluster(dir, 1)) {
             assertEquals(HTTP_NOT_FOUND, status(get(cluster.a(), "b1")));
 
-            assertEquals(List.of("coordinator-1"), List.copyOf(cluster.a().server().writers));
+            assertWriter(cluster.a(), "ForkJoinPool\\.commonPool-worker-\\d+|coordinator-1");
             assertEquals(List.of("worker-1"), List.copyOf(cluster.b().dao().readers));
             assertEquals(List.of("worker-1"), List.copyOf(cluster.b().server().writers));
         }
+    }
+
+    @Test
+    void answersAfterFastestAcks(@TempDir Path dir) throws Exception {
+        try (Cluster cluster = cluster(dir, 1)) {
+            cluster.a().dao().blockUpserts = false;
+            final HttpRequest put = HttpRequest.newBuilder(
+                            URI.create(cluster.a().url() + "/v0/entity?id=a1&ack=1&from=2"))
+                    .timeout(PROBE_TIMEOUT)
+                    .PUT(HttpRequest.BodyPublishers.ofString("value"))
+                    .build();
+
+            assertEquals(HTTP_CREATED, status(put));
+            assertTrue(cluster.b().dao().upsertStarted.await(10, TimeUnit.SECONDS));
+            assertEquals(1, cluster.b().dao().release.getCount());
+        }
+    }
+
+    private static void assertWriter(Node node, String threadName) {
+        final List<String> writers = List.copyOf(node.server().writers);
+        assertEquals(1, writers.size(), writers.toString());
+        assertTrue(writers.getFirst().matches(threadName), writers.toString());
     }
 
     @Test
@@ -95,7 +118,7 @@ class HttpServerImplTest {
         final String a = "http://localhost:" + freePort();
         final String b = "http://localhost:" + freePort();
         final List<String> urls = List.of(a, b);
-        final ShardingStrategy sharding = (key, n) -> List.of(key.startsWith("b") ? b : a);
+        final ShardingStrategy sharding = (key, n) -> (key.startsWith("b") ? List.of(b, a) : List.of(a, b)).subList(0, n);
         final Node nodeA = start(a, urls, sharding, dir.resolve("a"), 1);
         final Node nodeB = start(b, urls, sharding, dir.resolve("b"), workersOfB);
         return new Cluster(nodeA, nodeB);
@@ -108,7 +131,7 @@ class HttpServerImplTest {
         final RequestExecutor workerPool = new RequestExecutor("worker", workers, QueueType.TRANSFER, 8, 0, 10_000);
         final RequestExecutor coordinators = new RequestExecutor("coordinator", 1, QueueType.TRANSFER, 8, 0, 10_000);
         final ClusterRouter router = new ClusterRouter(cluster, url,
-                node -> new OneNioNodeClient(node, 1, PROXY_TIMEOUT_MS), PROXY_TIMEOUT_MS);
+                new JdkNodeClient(cluster, 2, 4, 16, PROXY_TIMEOUT_MS), _ -> CircuitBreaker.DISABLED);
         final LocalReplica local = new LocalReplica(dao);
         final ReplicaCoordinator coordinator = new ReplicaCoordinator(sharding, url, router, local, workerPool);
         final RecordingServer server = new RecordingServer(new ServiceConfig(port, url, cluster, dir), coordinator,
@@ -188,6 +211,7 @@ class HttpServerImplTest {
         final Queue<String> readers = new ConcurrentLinkedQueue<>();
         final CountDownLatch upsertStarted = new CountDownLatch(1);
         final CountDownLatch release = new CountDownLatch(1);
+        volatile boolean blockUpserts = true;
 
         @Override
         public Iterator<Entry<MemorySegment>> get(MemorySegment from, MemorySegment to) {
@@ -197,6 +221,9 @@ class HttpServerImplTest {
 
         @Override
         public void upsert(Entry<MemorySegment> entry) {
+            if (!blockUpserts) {
+                return;
+            }
             upsertStarted.countDown();
             while (release.getCount() > 0) {
                 LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));

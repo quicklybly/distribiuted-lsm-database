@@ -17,6 +17,8 @@ import ru.vk.itmo.test.solution.replication.Quorum;
 
 import javax.annotation.Nullable;
 import java.io.IOException;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
 
 import static one.nio.http.Request.METHOD_DELETE;
@@ -82,13 +84,8 @@ public class HttpServerImpl extends HttpServer {
         }
     }
 
-    private void expire(HttpSession session) {
-        try {
-            session.sendResponse(new Response(SERVICE_UNAVAILABLE, EMPTY));
-        } catch (IOException e) {
-            log.debug("Cannot send response", e);
-            session.close();
-        }
+    private static void expire(HttpSession session) {
+        send(session, new Response(SERVICE_UNAVAILABLE, EMPTY));
     }
 
     private void process(Request request, HttpSession session) {
@@ -102,62 +99,83 @@ public class HttpServerImpl extends HttpServer {
             if (!badRequest) {
                 log.error("Request processing failed: {}", request.getURI(), e);
             }
-            try {
-                session.sendResponse(new Response(badRequest ? BAD_REQUEST : INTERNAL_ERROR, EMPTY));
-            } catch (IOException ioe) {
-                log.debug("Cannot send error response", ioe);
-                session.close();
-            }
+            send(session, new Response(badRequest ? BAD_REQUEST : INTERNAL_ERROR, EMPTY));
         }
     }
 
     @Path("/v0/entity")
     @RequestMethod(METHOD_GET)
-    public Response get(
+    public void get(
             @Param(value = "id", required = true) String id,
             @Param("ack") String ack,
             @Param("from") String from,
-            Request request
+            Request request,
+            HttpSession session
     ) {
         if (id.isBlank()) {
-            return new Response(BAD_REQUEST, EMPTY);
+            send(session, badRequest());
+            return;
         }
-        return Quorum.parse(ack, from, clusterSize)
-                .map(quorum -> coordinator.get(id, quorum, request))
-                .orElseGet(HttpServerImpl::badRequest);
+        reply(session, Quorum.parse(ack, from, clusterSize).map(quorum -> coordinator.get(id, quorum, request)));
     }
 
     @Path("/v0/entity")
     @RequestMethod(METHOD_PUT)
-    public Response put(
+    public void put(
             @Param(value = "id", required = true) String id,
             @Param("ack") String ack,
             @Param("from") String from,
-            Request request
+            Request request,
+            HttpSession session
     ) {
         final byte[] body = request.getBody();
         if (id.isBlank() || body == null) {
-            return new Response(BAD_REQUEST, EMPTY);
+            send(session, badRequest());
+            return;
         }
-        return Quorum.parse(ack, from, clusterSize)
-                .map(quorum -> coordinator.upsert(id, body, quorum, request))
-                .orElseGet(HttpServerImpl::badRequest);
+        reply(session, Quorum.parse(ack, from, clusterSize)
+                .map(quorum -> coordinator.upsert(id, body, quorum, request)));
     }
 
     @Path("/v0/entity")
     @RequestMethod(METHOD_DELETE)
-    public Response delete(
+    public void delete(
             @Param(value = "id", required = true) String id,
             @Param("ack") String ack,
             @Param("from") String from,
-            Request request
+            Request request,
+            HttpSession session
     ) {
         if (id.isBlank()) {
-            return new Response(BAD_REQUEST, EMPTY);
+            send(session, badRequest());
+            return;
         }
-        return Quorum.parse(ack, from, clusterSize)
-                .map(quorum -> coordinator.delete(id, quorum, request))
-                .orElseGet(HttpServerImpl::badRequest);
+        reply(session, Quorum.parse(ack, from, clusterSize).map(quorum -> coordinator.delete(id, quorum, request)));
+    }
+
+    @SuppressWarnings("FutureReturnValueIgnored")
+    private static void reply(HttpSession session, Optional<CompletableFuture<Response>> result) {
+        if (result.isEmpty()) {
+            send(session, badRequest());
+            return;
+        }
+        result.get().whenComplete((response, error) -> {
+            if (error == null) {
+                send(session, response);
+            } else {
+                log.error("Request coordination failed", error);
+                send(session, new Response(INTERNAL_ERROR, EMPTY));
+            }
+        });
+    }
+
+    private static void send(HttpSession session, Response response) {
+        try {
+            session.sendResponse(response);
+        } catch (IOException e) {
+            log.debug("Cannot send response", e);
+            session.close();
+        }
     }
 
     @Path(LocalReplica.PATH)

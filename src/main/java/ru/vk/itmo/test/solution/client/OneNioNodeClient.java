@@ -9,33 +9,55 @@ import one.nio.pool.PoolException;
 
 import java.io.IOException;
 import java.net.SocketTimeoutException;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.RejectedExecutionException;
-
-import static one.nio.http.Response.EMPTY;
 
 public final class OneNioNodeClient implements NodeClient {
 
-    private final HttpClient client;
+    private static final byte[] EMPTY = new byte[0];
 
-    public OneNioNodeClient(String url, int poolSize, int timeoutMillis) {
-        this.client = new HttpClient(new ConnectionString(
-                url + "?timeout=" + timeoutMillis + "&clientMaxPoolSize=" + poolSize + "&bufferSize=1024"
-        ));
+    private final Map<String, HttpClient> clients = new HashMap<>();
+
+    public OneNioNodeClient(Collection<String> nodes, int poolSize, int timeoutMillis) {
+        for (final String node : nodes) {
+            clients.put(node, new HttpClient(new ConnectionString(
+                    node + "?timeout=" + timeoutMillis + "&clientMaxPoolSize=" + poolSize + "&bufferSize=1024"
+            )));
+        }
     }
 
     @Override
-    public Response invoke(Request request, String... headers) throws IOException, InterruptedException {
-        final Request proxy = client.createRequest(request.getMethod(), request.getURI(), headers);
-        final byte[] body = request.getBody();
-        if (body != null) {
-            proxy.addHeader("Content-Length: " + body.length);
-            proxy.setBody(body);
+    public CompletableFuture<ReplicaReply> invoke(String node, String method, String uri, Optional<byte[]> body) {
+        final HttpClient client = clients.get(node);
+        if (client == null) {
+            return CompletableFuture.failedFuture(new IllegalArgumentException("Unknown node " + node));
         }
+        try {
+            return CompletableFuture.completedFuture(call(client, method, uri, body));
+        } catch (IOException | RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return CompletableFuture.failedFuture(e);
+        }
+    }
+
+    private static ReplicaReply call(HttpClient client, String method, String uri, Optional<byte[]> body)
+            throws IOException, InterruptedException {
+        final Request request = client.createRequest(methodCode(method), uri);
+        body.ifPresent(bytes -> {
+            request.addHeader("Content-Length: " + bytes.length);
+            request.setBody(bytes);
+        });
 
         try {
-            final Response response = client.invoke(proxy);
+            final Response response = client.invoke(request);
             final byte[] responseBody = response.getBody();
-            return new Response(response.getHeaders()[0], responseBody == null ? EMPTY : responseBody);
+            return new ReplicaReply(response.getStatus(), responseBody == null ? EMPTY : responseBody);
         } catch (PoolException e) {
             if (e.getCause() == null) {
                 throw new RejectedExecutionException(e);
@@ -51,8 +73,19 @@ public final class OneNioNodeClient implements NodeClient {
         }
     }
 
+    private static int methodCode(String method) {
+        return switch (method) {
+            case "GET" -> Request.METHOD_GET;
+            case "PUT" -> Request.METHOD_PUT;
+            case "DELETE" -> Request.METHOD_DELETE;
+            default -> throw new IllegalArgumentException("Unsupported method " + method);
+        };
+    }
+
     @Override
     public void close() {
-        client.close();
+        for (final HttpClient client : clients.values()) {
+            client.close();
+        }
     }
 }

@@ -1,0 +1,2 @@
+target_rps	actual_rps	p50	p90	p99	p99.9	max	non2xx	5xx	sock_err
+40000	39866.62	1.27ms	2.21ms	2.89ms	761.86ms	1.00s	46	46	0

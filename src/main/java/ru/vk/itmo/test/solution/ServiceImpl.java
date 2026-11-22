@@ -8,13 +8,17 @@ import ru.vk.itmo.dao.Config;
 import ru.vk.itmo.dao.Dao;
 import ru.vk.itmo.dao.Entry;
 import ru.vk.itmo.test.reference.dao.ReferenceDao;
-import ru.vk.itmo.test.solution.client.OneNioNodeClient;
+import ru.vk.itmo.test.solution.breaker.CircuitBreakerSettings;
+import ru.vk.itmo.test.solution.breaker.CircuitBreaker;
+import ru.vk.itmo.test.solution.breaker.WindowedCircuitBreaker;
+import ru.vk.itmo.test.solution.client.NodeClientType;
 import ru.vk.itmo.test.solution.sharding.ConsistentHashing;
 import ru.vk.itmo.test.solution.sharding.Murmur3HashFunction;
 import ru.vk.itmo.test.solution.sharding.ShardingStrategy;
 
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -29,11 +33,11 @@ public class ServiceImpl implements Service {
     private static final long FLUSH_THRESHOLD_BYTES = flushThresholdBytes();
 
     private static final int WORKERS = intEnv("WORKERS", 2 * Runtime.getRuntime().availableProcessors());
-    private static final int COORDINATORS = intEnv("COORDINATORS", 4 * Runtime.getRuntime().availableProcessors());
+    private static final int COORDINATORS = intEnv("COORDINATORS", Runtime.getRuntime().availableProcessors());
     // 0: one-nio default, a selector per available processor
     private static final int SELECTORS = intEnv("SELECTORS", 0);
     private static final int QUEUE_CAPACITY = intEnv("QUEUE_CAPACITY", 1024);
-    private static final QueueType QUEUE_TYPE = queueType();
+    private static final QueueType QUEUE_TYPE = enumEnv("QUEUE_TYPE", QueueType.TRANSFER);
     // Max time a request may wait in the queue, 0: no limit
     private static final int QUEUE_TIMEOUT_MS = intEnv("QUEUE_TIMEOUT_MS", 1000);
     private static final long STOP_TIMEOUT_MS = 30_000;
@@ -41,6 +45,19 @@ public class ServiceImpl implements Service {
     static final int DEFAULT_VNODES = 256;
     private static final int VNODES = intEnv("VNODES", DEFAULT_VNODES);
     private static final int PROXY_TIMEOUT_MS = intEnv("PROXY_TIMEOUT_MS", 1000);
+    private static final NodeClientType NODE_CLIENT = enumEnv("NODE_CLIENT", NodeClientType.JDK);
+    private static final int CLIENT_THREADS = intEnv("CLIENT_THREADS", Runtime.getRuntime().availableProcessors());
+    private static final int NODE_CONNECTIONS = intEnv("NODE_CONNECTIONS", 32);
+    private static final int NODE_QUEUE_CAPACITY = intEnv("NODE_QUEUE_CAPACITY", 1024);
+    private static final boolean BREAKER_ENABLED = Boolean.parseBoolean(System.getenv("BREAKER_ENABLED"));
+    private static final CircuitBreakerSettings BREAKER = new CircuitBreakerSettings(
+        intEnv("BREAKER_WINDOW_MS", 1000),
+        intEnv("BREAKER_MIN_CALLS", 20),
+        intEnv("BREAKER_FAILURE_PERCENT", 50),
+        intEnv("BREAKER_CONSECUTIVE_FAILURES", 20),
+        intEnv("BREAKER_BACKOFF_MS", 100),
+        intEnv("BREAKER_MAX_BACKOFF_MS", 5000)
+    );
 
     private final ServiceConfig config;
     private final ShardingStrategy sharding;
@@ -72,11 +89,11 @@ public class ServiceImpl implements Service {
         return value == null || value.isBlank() ? defaultValue : Integer.parseInt(value.trim());
     }
 
-    private static QueueType queueType() {
-        final String value = System.getenv("QUEUE_TYPE");
+    private static <E extends Enum<E>> E enumEnv(String name, E defaultValue) {
+        final String value = System.getenv(name);
         return value == null || value.isBlank()
-            ? QueueType.TRANSFER
-            : QueueType.valueOf(value.trim().toUpperCase(Locale.ROOT));
+            ? defaultValue
+            : Enum.valueOf(defaultValue.getDeclaringClass(), value.trim().toUpperCase(Locale.ROOT));
     }
 
     private static RequestExecutor createExecutor(String name, int threads) {
@@ -91,14 +108,20 @@ public class ServiceImpl implements Service {
         dao = new ReferenceDao(daoConfig);
         workers = createExecutor("worker", WORKERS);
         coordinators = createExecutor("coordinator", COORDINATORS);
+        final List<String> remotes = config.clusterUrls().stream()
+            .filter(url -> !url.equals(config.selfUrl()))
+            .toList();
         router = new ClusterRouter(
             config.clusterUrls(), config.selfUrl(),
-            url -> new OneNioNodeClient(url, Math.max(1, COORDINATORS), PROXY_TIMEOUT_MS), PROXY_TIMEOUT_MS
+            NODE_CLIENT.create(remotes, CLIENT_THREADS, NODE_CONNECTIONS, NODE_QUEUE_CAPACITY, PROXY_TIMEOUT_MS),
+            url -> BREAKER_ENABLED ? new WindowedCircuitBreaker(url, BREAKER, System::nanoTime) : CircuitBreaker.DISABLED
         );
         log.info("Selectors: {}, workers: {}, coordinators: {}, queue: {} x {}, queue timeout: {} ms, "
-                + "vnodes: {}, proxy timeout: {} ms",
+                + "vnodes: {}, node client: {}, client threads: {}, node connections: {}, node queue: {}, "
+                + "proxy timeout: {} ms, breaker: {}",
             SELECTORS == 0 ? "default" : SELECTORS, WORKERS, COORDINATORS, QUEUE_TYPE, QUEUE_CAPACITY,
-            QUEUE_TIMEOUT_MS, VNODES, PROXY_TIMEOUT_MS);
+            QUEUE_TIMEOUT_MS, VNODES, NODE_CLIENT, CLIENT_THREADS, NODE_CONNECTIONS, NODE_QUEUE_CAPACITY,
+            PROXY_TIMEOUT_MS, BREAKER_ENABLED ? BREAKER : "disabled");
         final LocalReplica local = new LocalReplica(dao);
         final ReplicaCoordinator coordinator =
             new ReplicaCoordinator(sharding, config.selfUrl(), router, local, workers);

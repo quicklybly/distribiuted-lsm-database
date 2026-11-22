@@ -1,33 +1,36 @@
 package ru.vk.itmo.test.solution;
 
-import one.nio.http.Request;
-import one.nio.http.Response;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import ru.vk.itmo.test.solution.breaker.CircuitBreaker;
 import ru.vk.itmo.test.solution.client.NodeClient;
+import ru.vk.itmo.test.solution.client.ReplicaReply;
 
 import java.io.Closeable;
 import java.io.IOException;
 import java.net.SocketTimeoutException;
+import java.net.http.HttpTimeoutException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.LongAdder;
 import java.util.function.Function;
 
-import static one.nio.http.Response.BAD_GATEWAY;
-import static one.nio.http.Response.EMPTY;
-import static one.nio.http.Response.GATEWAY_TIMEOUT;
-import static one.nio.http.Response.SERVICE_UNAVAILABLE;
+import static java.net.HttpURLConnection.HTTP_BAD_GATEWAY;
+import static java.net.HttpURLConnection.HTTP_GATEWAY_TIMEOUT;
+import static java.net.HttpURLConnection.HTTP_INTERNAL_ERROR;
+import static java.net.HttpURLConnection.HTTP_UNAVAILABLE;
 
 final class ClusterRouter implements Closeable {
 
     private static final Logger log = LoggerFactory.getLogger(ClusterRouter.class);
 
-    private final Map<String, Remote> remotes = new HashMap<>();
+    private final Map<String, CircuitBreaker> breakers = new HashMap<>();
+    private final NodeClient client;
     private final LongAdder proxied = new LongAdder();
     private final LongAdder failures = new LongAdder();
     private final LongAdder rejected = new LongAdder();
@@ -35,90 +38,71 @@ final class ClusterRouter implements Closeable {
     ClusterRouter(
             List<String> clusterUrls,
             String selfUrl,
-            Function<String, NodeClient> clients,
-            int backoffMillis
+            NodeClient client,
+            Function<String, CircuitBreaker> breakerFactory
     ) {
-        final long backoffNanos = TimeUnit.MILLISECONDS.toNanos(backoffMillis);
+        this.client = client;
         for (final String url : clusterUrls) {
             if (!url.equals(selfUrl)) {
-                remotes.put(url, new Remote(url, clients.apply(url), backoffNanos));
+                breakers.put(url, breakerFactory.apply(url));
             }
         }
     }
 
-    Response forward(String owner, Request request) {
-        final Remote remote = remotes.get(owner);
-        if (!remote.tryAcquire()) {
+    CompletableFuture<ReplicaReply> forward(String owner, String method, String uri, Optional<byte[]> body) {
+        final CircuitBreaker breaker = breakers.get(owner);
+        if (!breaker.tryAcquire()) {
             rejected.increment();
-            return new Response(SERVICE_UNAVAILABLE, EMPTY);
+            return CompletableFuture.completedFuture(ReplicaReply.of(HTTP_UNAVAILABLE));
         }
         proxied.increment();
-        try {
-            final Response response = remote.client.invoke(request);
-            remote.succeeded();
-            return response;
-        } catch (SocketTimeoutException e) {
-            remote.failed();
-            return failure(GATEWAY_TIMEOUT, owner, e);
-        } catch (IOException e) {
-            return failure(BAD_GATEWAY, owner, e);
-        } catch (RejectedExecutionException e) {
-            return failure(SERVICE_UNAVAILABLE, owner, e);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return failure(SERVICE_UNAVAILABLE, owner, e);
-        }
+        return client.invoke(owner, method, uri, body).handle((reply, error) -> {
+            if (error == null) {
+                if (reply.status() == HTTP_UNAVAILABLE) {
+                    breaker.onFailure();
+                } else {
+                    breaker.onSuccess();
+                }
+                return reply;
+            }
+            return failure(owner, breaker, unwrap(error));
+        });
     }
 
-    private Response failure(String status, String owner, Exception e) {
+    private ReplicaReply failure(String owner, CircuitBreaker breaker, Throwable error) {
         failures.increment();
-        log.debug("Proxy to {} failed", owner, e);
-        return new Response(status, EMPTY);
+        if (error instanceof SocketTimeoutException || error instanceof HttpTimeoutException) {
+            breaker.onFailure();
+            return failure(HTTP_GATEWAY_TIMEOUT, owner, error);
+        }
+        if (error instanceof IOException) {
+            breaker.onFailure();
+            return failure(HTTP_BAD_GATEWAY, owner, error);
+        }
+        breaker.release();
+        if (error instanceof RejectedExecutionException || error instanceof InterruptedException) {
+            return failure(HTTP_UNAVAILABLE, owner, error);
+        }
+        log.error("Proxy to {} failed", owner, error);
+        return ReplicaReply.of(HTTP_INTERNAL_ERROR);
+    }
+
+    private static ReplicaReply failure(int status, String owner, Throwable error) {
+        log.debug("Proxy to {} failed", owner, error);
+        return ReplicaReply.of(status);
+    }
+
+    private static Throwable unwrap(Throwable error) {
+        Throwable cause = error;
+        while (cause instanceof CompletionException && cause.getCause() != null) {
+            cause = cause.getCause();
+        }
+        return cause;
     }
 
     @Override
     public void close() {
-        for (final Remote remote : remotes.values()) {
-            remote.client.close();
-        }
+        client.close();
         log.info("Requests: proxied {}, proxy failures {}, rejected {}", proxied.sum(), failures.sum(), rejected.sum());
-    }
-
-    private static final class Remote {
-        final String url;
-        final NodeClient client;
-        private final long backoffNanos;
-        private final AtomicLong retryAt = new AtomicLong();
-        private volatile boolean failing;
-
-        Remote(String url, NodeClient client, long backoffNanos) {
-            this.url = url;
-            this.client = client;
-            this.backoffNanos = backoffNanos;
-        }
-
-        boolean tryAcquire() {
-            if (!failing) {
-                return true;
-            }
-            final long at = retryAt.get();
-            final long now = System.nanoTime();
-            return now - at >= 0 && retryAt.compareAndSet(at, now + backoffNanos);
-        }
-
-        void succeeded() {
-            if (failing) {
-                failing = false;
-                log.info("{} is available again", url);
-            }
-        }
-
-        void failed() {
-            retryAt.set(System.nanoTime() + backoffNanos);
-            if (!failing) {
-                failing = true;
-                log.warn("{} is unavailable, failing fast for {} ms", url, TimeUnit.NANOSECONDS.toMillis(backoffNanos));
-            }
-        }
     }
 }
