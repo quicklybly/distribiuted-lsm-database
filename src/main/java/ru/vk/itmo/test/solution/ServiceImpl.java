@@ -8,6 +8,10 @@ import ru.vk.itmo.dao.Config;
 import ru.vk.itmo.dao.Dao;
 import ru.vk.itmo.dao.Entry;
 import ru.vk.itmo.test.reference.dao.ReferenceDao;
+import ru.vk.itmo.test.solution.client.OneNioNodeClient;
+import ru.vk.itmo.test.solution.sharding.ConsistentHashing;
+import ru.vk.itmo.test.solution.sharding.Murmur3HashFunction;
+import ru.vk.itmo.test.solution.sharding.ShardingStrategy;
 
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
@@ -25,21 +29,36 @@ public class ServiceImpl implements Service {
     private static final long FLUSH_THRESHOLD_BYTES = flushThresholdBytes();
 
     private static final int WORKERS = intEnv("WORKERS", 2 * Runtime.getRuntime().availableProcessors());
+    private static final int COORDINATORS = intEnv("COORDINATORS", 4 * Runtime.getRuntime().availableProcessors());
     // 0: one-nio default, a selector per available processor
     private static final int SELECTORS = intEnv("SELECTORS", 0);
     private static final int QUEUE_CAPACITY = intEnv("QUEUE_CAPACITY", 1024);
     private static final QueueType QUEUE_TYPE = queueType();
     // Max time a request may wait in the queue, 0: no limit
     private static final int QUEUE_TIMEOUT_MS = intEnv("QUEUE_TIMEOUT_MS", 1000);
+    private static final long STOP_TIMEOUT_MS = 30_000;
+
+    static final int DEFAULT_VNODES = 256;
+    private static final int VNODES = intEnv("VNODES", DEFAULT_VNODES);
+    private static final int PROXY_TIMEOUT_MS = intEnv("PROXY_TIMEOUT_MS", 1000);
 
     private final ServiceConfig config;
+    private final ShardingStrategy sharding;
     private Dao<MemorySegment, Entry<MemorySegment>> dao;
     private HttpServerImpl server;
-    private RequestExecutor executor;
+    private RequestExecutor workers;
+    private RequestExecutor coordinators;
+    private ClusterRouter router;
     private CompletableFuture<Void> stopping = CompletableFuture.completedFuture(null);
 
     public ServiceImpl(ServiceConfig config) {
+        if (!config.clusterUrls().contains(config.selfUrl())) {
+            throw new IllegalArgumentException(
+                "Self url " + config.selfUrl() + " is not in cluster urls " + config.clusterUrls()
+            );
+        }
         this.config = config;
+        this.sharding = new ConsistentHashing(config.clusterUrls(), VNODES, new Murmur3HashFunction());
     }
 
     private static long flushThresholdBytes() {
@@ -60,18 +79,27 @@ public class ServiceImpl implements Service {
             : QueueType.valueOf(value.trim().toUpperCase(Locale.ROOT));
     }
 
-    private static RequestExecutor createExecutor() {
-        return WORKERS == 0 ? null : new RequestExecutor(WORKERS, QUEUE_TYPE, QUEUE_CAPACITY, QUEUE_TIMEOUT_MS);
+    private static RequestExecutor createExecutor(String name, int threads) {
+        return threads == 0
+            ? null
+            : new RequestExecutor(name, threads, QUEUE_TYPE, QUEUE_CAPACITY, QUEUE_TIMEOUT_MS, STOP_TIMEOUT_MS);
     }
 
     @Override
     public CompletableFuture<Void> start() throws IOException {
         final var daoConfig = new Config(config.workingDir(), FLUSH_THRESHOLD_BYTES);
         dao = new ReferenceDao(daoConfig);
-        executor = createExecutor();
-        log.info("Selectors: {}, workers: {}, queue: {} x {}, queue timeout: {} ms",
-            SELECTORS == 0 ? "default" : SELECTORS, WORKERS, QUEUE_TYPE, QUEUE_CAPACITY, QUEUE_TIMEOUT_MS);
-        server = new HttpServerImpl(config, dao, executor, SELECTORS);
+        workers = createExecutor("worker", WORKERS);
+        coordinators = createExecutor("coordinator", COORDINATORS);
+        router = new ClusterRouter(
+            sharding, config.clusterUrls(), config.selfUrl(),
+            url -> new OneNioNodeClient(url, Math.max(1, COORDINATORS), PROXY_TIMEOUT_MS), PROXY_TIMEOUT_MS
+        );
+        log.info("Selectors: {}, workers: {}, coordinators: {}, queue: {} x {}, queue timeout: {} ms, "
+                + "vnodes: {}, proxy timeout: {} ms",
+            SELECTORS == 0 ? "default" : SELECTORS, WORKERS, COORDINATORS, QUEUE_TYPE, QUEUE_CAPACITY,
+            QUEUE_TIMEOUT_MS, VNODES, PROXY_TIMEOUT_MS);
+        server = new HttpServerImpl(config, dao, workers, coordinators, router, SELECTORS);
         server.start();
         return CompletableFuture.completedFuture(null);
     }
@@ -82,32 +110,47 @@ public class ServiceImpl implements Service {
             return stopping;
         }
         final var stoppedServer = server;
-        final var stoppedExecutor = executor;
+        final var stoppedWorkers = workers;
+        final var stoppedCoordinators = coordinators;
+        final var stoppedRouter = router;
         final var stoppedDao = dao;
         server = null;
-        executor = null;
+        workers = null;
+        coordinators = null;
+        router = null;
         dao = null;
 
-        stopping = CompletableFuture.runAsync(() -> stopAll(stoppedServer, stoppedExecutor, stoppedDao));
+        stopping = CompletableFuture.runAsync(
+            () -> stopAll(stoppedServer, stoppedWorkers, stoppedCoordinators, stoppedRouter, stoppedDao)
+        );
         return stopping;
     }
 
-    private static void stopAll(
+    static void stopAll(
         HttpServerImpl server,
-        RequestExecutor executor,
+        RequestExecutor workers,
+        RequestExecutor coordinators,
+        ClusterRouter router,
         Dao<MemorySegment, Entry<MemorySegment>> dao
     ) {
         // dao should be closed in order not to lose memtable
         try {
-            server.stop();
-        } finally {
             try {
-                if (executor != null) {
-                    executor.stop();
-                }
+                stopPool(coordinators);
             } finally {
-                closeDao(dao);
+                stopPool(workers);
             }
+        } finally {
+            try (router) {
+                server.stop();
+            }
+        }
+        closeDao(dao);
+    }
+
+    private static void stopPool(RequestExecutor pool) {
+        if (pool != null) {
+            pool.stop();
         }
     }
 

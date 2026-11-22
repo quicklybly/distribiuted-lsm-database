@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+# Runs one ramp (start = end: one fixed-rate run) against a two-node cluster or a single node.
+# The data volumes are kept between runs: each run continues on the DB left by the previous one,
+# compacted on the previous containers' shutdown.
+#
+# Usage: ./cluster.sh <start_rps> <step_rps> <end_rps> <duration>
+#   e.g. TOPOLOGY=cluster LOAD=put PROFILE=1 ./cluster.sh 100000 50000 600000 30s
+# Env: TOPOLOGY - cluster (default): node1 + node2 on NODE1_CPUSET / NODE2_CPUSET (default 0-3 / 4-7),
+#               wrk2 threads spread over both nodes; single: server on CPUSET (default 0-3),
+#      LOAD (put | get, default put), WORKERS (storage threads, default 8),
+#      COORDINATORS (threads that answer clients and wait on other nodes, default 16),
+#      QUEUE_CAPACITY, QUEUE_TYPE, QUEUE_TIMEOUT_MS, SELECTORS, VNODES, PROXY_TIMEOUT_MS (unset: server defaults),
+#      MB (flush threshold, default 128), GC (serial | g1 | g1p<ms>, default g1p10),
+#      MEM_LIMIT / HEAP / CPUS per node (default 4g / 2g / 4),
+#      COMPACT_FIRST (default 1 for LOAD=get, else 0): bring every node down to one SSTable before the run,
+#      WARMUP (e.g. 30s: unrecorded, unprofiled load at start_rps before the ramp, lets JIT settle),
+#      NAME_SUFFIX (appended to the result folder name),
+#      plus ramp.sh env vars (PROFILE=1; CONNECTIONS / THREADS default 64 / 8; WRK_CPUSET default 8-15)
+set -uo pipefail
+
+START=${1:?start rps}
+STEP=${2:?step rps}
+END=${3:?end rps}
+DURATION=${4:?duration, e.g. 30s}
+TOPOLOGY=${TOPOLOGY:-cluster}
+LOAD=${LOAD:-put}
+MB=${MB:-128}
+GC=${GC:-g1p10}
+NAME_SUFFIX=${NAME_SUFFIX:-}
+export WORKERS=${WORKERS:-8} CPUS=${CPUS:-4} HEAP=${HEAP:-2g} MEM_LIMIT=${MEM_LIMIT:-4g} FLUSH_THRESHOLD_MB=$MB
+export COORDINATORS=${COORDINATORS:-16}
+export QUEUE_CAPACITY=${QUEUE_CAPACITY:-} QUEUE_TYPE=${QUEUE_TYPE:-} QUEUE_TIMEOUT_MS=${QUEUE_TIMEOUT_MS:-}
+export SELECTORS=${SELECTORS:-} VNODES=${VNODES:-} PROXY_TIMEOUT_MS=${PROXY_TIMEOUT_MS:-}
+export CONNECTIONS=${CONNECTIONS:-64} THREADS=${THREADS:-8} WRK_CPUSET=${WRK_CPUSET:-8-15}
+
+case $TOPOLOGY in
+    cluster)
+        SERVICES="node1 node2"
+        PORTS="8081 8082"
+        export CONTAINERS="hl-node1 hl-node2" NODES="node1:8080,node2:8080" URL=http://node1:8080
+        export NODE1_CPUSET=${NODE1_CPUSET:-0-3} NODE2_CPUSET=${NODE2_CPUSET:-4-7}
+        ;;
+    single)
+        SERVICES="server"
+        PORTS="8080"
+        export CONTAINERS="hl-server" NODES="" URL=http://server:8080 CPUSET=${CPUSET:-0-3}
+        ;;
+    *) echo "unknown topology: $TOPOLOGY" >&2; exit 1 ;;
+esac
+
+DIR=$(cd "$(dirname "$0")" && pwd)
+ROOT=$(cd "$DIR/../../.." && pwd)
+RESULTS="$DIR/../results"
+COMPOSE=(docker compose -f "$ROOT/compose.yaml" --profile cluster)
+source "$DIR/wrk.sh"
+wrk_build
+
+gc_opts() {
+    case "$1" in
+        serial) echo "-XX:+UseSerialGC" ;;
+        g1) echo "-XX:+UseG1GC" ;;
+        # g1p<ms>: G1 with a pause target (default target is 200ms, which lets the young gen grow large)
+        g1p*) echo "-XX:+UseG1GC -XX:MaxGCPauseMillis=${1#g1p}" ;;
+        *) echo "unknown gc: $1" >&2; exit 1 ;;
+    esac
+}
+GC_OPTS=$(gc_opts "$GC") || exit 1
+export GC_OPTS
+
+# A node that comes up first may proxy a ping to a node that is still starting and open its fail-fast window
+# (PROXY_TIMEOUT_MS, 1 s by default): give it time to close before the load starts.
+wait_ready() {
+    local port
+    for port in $PORTS; do
+        for _ in $(seq 1 60); do
+            curl -s -o /dev/null "http://localhost:$port/v0/entity?id=ping" && continue 2
+            sleep 1
+        done
+        echo "port $port did not start" >&2
+        return 1
+    done
+    sleep 2
+}
+
+start_nodes() {
+    "${COMPOSE[@]}" up -d --force-recreate $SERVICES && wait_ready
+}
+
+# "0-3" / "0,1" -> "0 1 2 3" / "0 1"
+cpuset_list() {
+    local part out=""
+    for part in ${1//,/ }; do
+        if [[ $part == *-* ]]; then out+="$(seq -s' ' "${part%-*}" "${part#*-}") "; else out+="$part "; fi
+    done
+    echo "$out"
+}
+
+# cpu_row <container> <rate> <before snapshot> <after snapshot>: CPU cores used during a step.
+# cg_*: the container cgroup; cpuset_*: everything that ran on the container's cores (softirq is not charged to
+# the cgroup); cs_*: voluntary / involuntary context switches of all JVM threads, thousands per second.
+cpu_row() {
+    local cpuset
+    cpuset=$(docker inspect -f '{{.HostConfig.CpusetCpus}}' "$1")
+    awk -v c="$1" -v r="$2" -v cpus="$(cpuset_list "$cpuset")" '
+        BEGIN { n = split(cpus, k, " "); for (i = 1; i <= n; i++) want[k[i]] = 1 }
+        FNR == 1 { f++ }
+        /^## / { sec = $2; next }
+        sec == "time" { t[f] = $1 }
+        sec == "cpu.stat" { cg[f, $1] = $2 }
+        sec == "proc.stat" && (substr($1, 4) in want) { u[f] += $2 + $3; s[f] += $4; q[f] += $7 + $8 }
+        sec == "ctxt" {
+            for (i = 1; i < NF; i++) {
+                if ($i == "voluntary_ctxt_switches:") vol[f] += $(i + 1)
+                if ($i == "nonvoluntary_ctxt_switches:") inv[f] += $(i + 1)
+            }
+        }
+        END {
+            dt = t[2] - t[1]
+            if (dt <= 0) exit
+            printf "%s\t%s\t%.2f\t%.2f\t%.2f\t%d\t%.2f\t%.2f\t%.2f\t%.2f\t%.1f\t%.1f\n", c, r,
+                (cg[2, "usage_usec"] - cg[1, "usage_usec"]) / 1e6 / dt,
+                (cg[2, "user_usec"] - cg[1, "user_usec"]) / 1e6 / dt,
+                (cg[2, "system_usec"] - cg[1, "system_usec"]) / 1e6 / dt,
+                (cg[2, "throttled_usec"] - cg[1, "throttled_usec"]) / 1000,
+                (u[2] - u[1] + s[2] - s[1] + q[2] - q[1]) / 100 / dt,
+                (u[2] - u[1]) / 100 / dt, (s[2] - s[1]) / 100 / dt, (q[2] - q[1]) / 100 / dt,
+                (vol[2] - vol[1]) / 1000 / dt, (inv[2] - inv[1]) / 1000 / dt
+        }' "$3" "$4"
+}
+
+# memory_row <container> <rate> <after snapshot>: container memory after a step (heap vs page cache)
+memory_row() {
+    awk -v c="$1" -v r="$2" '
+        /^## /{sec=$2; next}
+        sec=="memory.current"{cur=$1}
+        $1=="anon"{anon=$2} $1=="file"{file=$2} $1=="file_dirty"{dirty=$2}
+        $1=="pgmajfault"{mj=$2} $1=="workingset_refault_file"{rf=$2}
+        END{printf "%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\n", c, r, cur/1048576, anon/1048576, file/1048576, dirty/1048576, mj, rf}' "$3"
+}
+
+sstables() {
+    docker exec "$1" sh -c 'find /var/lib/highload -name "*.data" | wc -l; du -sh /var/lib/highload | cut -f1' \
+        | paste -sd' ' -
+}
+
+host_port() {
+    docker port "$1" 8080/tcp | head -1 | sed 's/.*://'
+}
+
+# The DAO merges SSTables only once it has 4 of them, shutdown just flushes the memtable. Every restart of a node
+# with more than one table adds one: a marker key is written straight into it (X-Proxied, so it is not routed).
+compact_db() {
+    local c left
+    for _ in 1 2 3 4; do
+        start_nodes > /dev/null 2>&1 || return 1
+        left=0
+        for c in $CONTAINERS; do
+            if [[ $(sstables "$c" | cut -d' ' -f1) -gt 1 ]]; then
+                curl -s -o /dev/null -X PUT -H 'X-Proxied: 1' -d compact \
+                    "http://localhost:$(host_port "$c")/v0/entity?id=compact"
+                left=1
+            fi
+        done
+        docker stop -t 900 $CONTAINERS > /dev/null
+        [[ $left == 0 ]] && return 0
+    done
+    echo "could not compact the DB" >&2
+    return 1
+}
+
+"${COMPOSE[@]}" build -q $SERVICES || exit 1
+
+name="${LOAD}-${TOPOLOGY}-w${WORKERS}-co${COORDINATORS}-c${CONNECTIONS}-ramp-${START}-${END}-step-${STEP}${NAME_SUFFIX}"
+out="$RESULTS/$name"
+echo "=== $name"
+
+if [[ ${COMPACT_FIRST:-$([[ $LOAD == get ]] && echo 1 || echo 0)} == 1 ]]; then
+    echo ">>> compacting the DB to one SSTable per node"
+    compact_db || exit 1
+fi
+
+start_nodes || exit 1
+
+if [[ -n ${WARMUP:-} ]]; then
+    echo ">>> warmup @ $START rps for $WARMUP (not recorded)"
+    run_wrk2 "$LOAD" -t"$THREADS" -c"$CONNECTIONS" -d"$WARMUP" -R"$START" | grep -E "^Requests/sec|5xx"
+fi
+
+before=""
+for c in $CONTAINERS; do before+="$c: sstables_and_size_before=$(sstables "$c")"$'\n'; done
+OUT_NAME=$name "$DIR/ramp.sh" "$LOAD" "$START" "$STEP" "$END" "$DURATION" || echo "ramp failed: $name" >&2
+after=""
+for c in $CONTAINERS; do after+="$c: sstables_and_size_after=$(sstables "$c")"$'\n'; done
+
+# Stop explicitly: shutdown compacts the DB, which takes longer than compose's stop_grace_period
+docker stop -t 900 $CONTAINERS > /dev/null
+
+{
+    printf "container\ttarget_rps\tcurrent_mb\tanon_mb\tfile_mb\tfile_dirty_mb\tmajfault\trefault_file\n"
+    for c in $CONTAINERS; do
+        for f in $(ls "$out"/*."$c".cgroup-after.txt 2> /dev/null | sort -V); do
+            memory_row "$c" "$(basename "$f" ".$c.cgroup-after.txt")" "$f"
+        done
+    done
+} > "$out/memory.tsv"
+{
+    printf "container\ttarget_rps\tcg_cores\tcg_user\tcg_sys\tthrottled_ms\tcpuset_cores\tcpuset_user\tcpuset_sys"
+    printf "\tcpuset_irq\tcs_vol_k/s\tcs_invol_k/s\n"
+    for c in $CONTAINERS; do
+        for f in $(ls "$out"/*."$c".cgroup-before.txt 2> /dev/null | sort -V); do
+            [[ -f ${f/before/after} ]] && cpu_row "$c" "$(basename "$f" ".$c.cgroup-before.txt")" "$f" "${f/before/after}"
+        done
+    done
+} > "$out/cpu.tsv"
+# Cluster totals per step: the containers' cpusets do not overlap, every column is a plain sum
+if [[ $TOPOLOGY == cluster ]]; then
+    awk -F'\t' -v OFS='\t' 'NR > 1 {
+            if (!($2 in seen)) { seen[$2] = 1; order[++n] = $2 }
+            for (i = 3; i <= NF; i++) sum[$2, i] += $i
+        }
+        END {
+            for (j = 1; j <= n; j++) {
+                r = order[j]; line = "total" OFS r
+                for (i = 3; i <= 12; i++) line = line OFS (i == 6 ? sprintf("%d", sum[r, i]) : sprintf("%.2f", sum[r, i]))
+                print line
+            }
+        }' "$out/cpu.tsv" >> "$out/cpu.tsv"
+fi
+
+for c in $CONTAINERS; do
+    docker logs "$c" > "$out/$c.server.log" 2>&1
+    grep -E '\[gc' "$out/$c.server.log" > "$out/$c.gc.log" || true
+done
+{
+    echo "topology=$TOPOLOGY services=$SERVICES load=$LOAD"
+    echo "flush_threshold_mb=$MB gc=$GC mem_limit=$MEM_LIMIT heap=$HEAP cpus=$CPUS"
+    for c in $CONTAINERS; do echo "$c: cpuset=$(docker inspect -f '{{.HostConfig.CpusetCpus}}' "$c")"; done
+    echo "workers=$WORKERS coordinators=$COORDINATORS" \
+        "queue_capacity=${QUEUE_CAPACITY:-default} queue_type=${QUEUE_TYPE:-default}" \
+        "queue_timeout_ms=${QUEUE_TIMEOUT_MS:-default} selectors=${SELECTORS:-default}" \
+        "vnodes=${VNODES:-default} proxy_timeout_ms=${PROXY_TIMEOUT_MS:-default}"
+    echo "git_head=$(git -C "$ROOT" rev-parse --short HEAD) src_hash=$(cd "$ROOT" && find src/main -type f | sort | xargs cat | md5 2> /dev/null || true)"
+    echo "connections=$CONNECTIONS threads=$THREADS wrk_mode=$WRK_MODE wrk_cpuset=$WRK_CPUSET nodes=${NODES:-url}"
+    echo "warmup=${WARMUP:-none} compact_first=${COMPACT_FIRST:-default}"
+    printf "%s%s" "$before" "$after"
+    for c in $CONTAINERS; do
+        log="$out/$c.server.log"
+        echo "$c: $(grep -o 'Requests: .*' "$log" | tail -1)"
+        grep -o 'Pool [a-z]*: rejected by full queue: .*' "$log" | tail -2 | sed "s/^/$c: /"
+        echo "$c: unavailable_events=$(grep -c 'is unavailable, failing fast' "$log")"
+        echo "$c: shutdown: $(grep -o 'DAO closed in [0-9]* ms' "$log" | tail -1)"
+    done
+} > "$out/meta.txt"
+
+echo
+column -t "$out/summary.tsv"
+[[ -s "$out/cpu.tsv" ]] && column -t "$out/cpu.tsv"
+[[ -s "$out/memory.tsv" ]] && column -t "$out/memory.tsv"
+cat "$out/meta.txt"

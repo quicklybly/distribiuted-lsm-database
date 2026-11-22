@@ -14,30 +14,39 @@ final class RequestExecutor extends ThreadPoolExecutor {
 
     private static final Logger log = LoggerFactory.getLogger(RequestExecutor.class);
 
-    private static final long STOP_TIMEOUT_SECONDS = 30;
-
+    private final String name;
     // 0 for never expire
     private final long queueTimeoutNanos;
+    private final long stopTimeoutMillis;
     private final LongAdder rejected = new LongAdder();
     private final LongAdder expired = new LongAdder();
 
-    RequestExecutor(int workers, QueueType queueType, int queueCapacity, long queueTimeoutMillis) {
+    RequestExecutor(
+            String name,
+            int threads,
+            QueueType queueType,
+            int queueCapacity,
+            long queueTimeoutMillis,
+            long stopTimeoutMillis
+    ) {
         super(
-                workers,
-                workers,
+                threads,
+                threads,
                 0L,
                 TimeUnit.MILLISECONDS,
                 queueType.create(queueCapacity),
-                workerFactory(),
+                threadFactory(name),
                 new AbortPolicy()
         );
+        this.name = name;
         this.queueTimeoutNanos = TimeUnit.MILLISECONDS.toNanos(queueTimeoutMillis);
+        this.stopTimeoutMillis = stopTimeoutMillis;
         prestartAllCoreThreads();
     }
 
-    private static ThreadFactory workerFactory() {
+    private static ThreadFactory threadFactory(String name) {
         final AtomicInteger index = new AtomicInteger();
-        return r -> new Thread(r, "worker-" + index.incrementAndGet());
+        return r -> new Thread(r, name + "-" + index.incrementAndGet());
     }
 
     void execute(Runnable task, Runnable onExpired) {
@@ -63,14 +72,21 @@ final class RequestExecutor extends ThreadPoolExecutor {
     void stop() {
         shutdown();
         try {
-            if (!awaitTermination(STOP_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                log.warn("Workers did not finish in {} s, interrupting", STOP_TIMEOUT_SECONDS);
+            if (!awaitTermination(stopTimeoutMillis, TimeUnit.MILLISECONDS)) {
+                log.warn("Pool {} did not finish in {} ms, interrupting", name, stopTimeoutMillis);
                 shutdownNow();
+                if (!awaitTermination(stopTimeoutMillis, TimeUnit.MILLISECONDS)) {
+                    throw new IllegalStateException(
+                            "Pool " + name + " did not stop " + stopTimeoutMillis + " ms after interrupt"
+                    );
+                }
             }
         } catch (InterruptedException e) {
             shutdownNow();
             Thread.currentThread().interrupt();
+            throw new IllegalStateException("Interrupted while stopping pool " + name, e);
+        } finally {
+            log.info("Pool {}: rejected by full queue: {}, expired in queue: {}", name, rejected.sum(), expired.sum());
         }
-        log.info("Rejected by full queue: {}, expired in queue: {}", rejected.sum(), expired.sum());
     }
 }

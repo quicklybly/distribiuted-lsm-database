@@ -8,7 +8,9 @@ import ru.vk.itmo.test.solution.ServiceFactoryImpl;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 
 public class App {
@@ -16,7 +18,7 @@ public class App {
     private static final Logger log = LoggerFactory.getLogger(App.class);
 
     static void main() throws IOException, ExecutionException, InterruptedException {
-        final var service = new ServiceFactoryImpl().create(createConfig());
+        final var service = new ServiceFactoryImpl().create(createConfig(System.getenv()));
         log.info("Starting service");
         service.start().get();
         log.info("Service started");
@@ -35,15 +37,20 @@ public class App {
         }, "shutdown hook"));
     }
 
-    private static ServiceConfig createConfig() throws IOException {
-        int port = 8080;
-        final var path = Path.of(System.getenv().getOrDefault("DATA_DIR", "."), "/data");
+    static ServiceConfig createConfig(Map<String, String> env) throws IOException {
+        final int port = Integer.parseInt(env(env, "PORT", "8080"));
+        final String selfUrl = env(env, "SELF_URL", "http://localhost:" + port);
+        final List<String> clusterUrls = Arrays.stream(env(env, "CLUSTER_URLS", selfUrl).split(","))
+                .map(String::trim)
+                .filter(url -> !url.isEmpty())
+                .toList();
+        final var path = Path.of(env(env, "DATA_DIR", "."), "/data");
         Files.createDirectories(path);
-        return new ServiceConfig(
-                port,
-                "http://localhost:" + port,
-                List.of("http://localhost:" + port),
-                path
-        );
+        return new ServiceConfig(port, selfUrl, clusterUrls, path);
+    }
+
+    private static String env(Map<String, String> env, String name, String defaultValue) {
+        final String value = env.get(name);
+        return value == null || value.isBlank() ? defaultValue : value.trim();
     }
 }

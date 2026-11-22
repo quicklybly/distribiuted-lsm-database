@@ -5,7 +5,10 @@ import org.junit.jupiter.api.Test;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.locks.LockSupport;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -14,8 +17,19 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class RequestExecutorTest {
 
     @Test
+    void namesThreadsAfterPool() {
+        final var executor = new RequestExecutor("coordinator", 1, QueueType.ARRAY, 8, 0, 10_000);
+        final var name = new AtomicReference<String>();
+
+        executor.execute(() -> name.set(Thread.currentThread().getName()), RequestExecutorTest::noop);
+        executor.stop();
+
+        assertEquals("coordinator-1", name.get());
+    }
+
+    @Test
     void runsTaskBeforeDeadline() {
-        final var executor = new RequestExecutor(1, QueueType.ARRAY, 8, 10_000);
+        final var executor = new RequestExecutor("worker", 1, QueueType.ARRAY, 8, 10_000, 10_000);
         final var ran = new AtomicInteger();
         final var expired = new AtomicInteger();
 
@@ -29,7 +43,7 @@ class RequestExecutorTest {
     @Test
     void expiresTaskThatWaitedTooLong() throws InterruptedException {
         for (final QueueType queueType : QueueType.values()) {
-            final var executor = new RequestExecutor(1, queueType, 8, 50);
+            final var executor = new RequestExecutor("worker", 1, queueType, 8, 50, 10_000);
             final var release = new CountDownLatch(1);
             final var ran = new AtomicInteger();
             final var expired = new AtomicInteger();
@@ -48,7 +62,7 @@ class RequestExecutorTest {
 
     @Test
     void neverExpiresWithoutTimeout() throws InterruptedException {
-        final var executor = new RequestExecutor(1, QueueType.ARRAY, 8, 0);
+        final var executor = new RequestExecutor("worker", 1, QueueType.ARRAY, 8, 0, 10_000);
         final var release = new CountDownLatch(1);
         final var ran = new AtomicInteger();
 
@@ -64,7 +78,7 @@ class RequestExecutorTest {
     @Test
     void rejectsWhenQueueIsFull() {
         for (final QueueType queueType : QueueType.values()) {
-            final var executor = new RequestExecutor(1, queueType, 1, 10_000);
+            final var executor = new RequestExecutor("worker", 1, queueType, 1, 10_000, 10_000);
             final var started = new CountDownLatch(1);
             final var release = new CountDownLatch(1);
             try {
@@ -87,7 +101,43 @@ class RequestExecutorTest {
         }
     }
 
+    @Test
+    void stopWaitsForInterruptedWorkers() {
+        final var executor = new RequestExecutor("worker", 1, QueueType.ARRAY, 8, 0, 200);
+        final var finished = new AtomicBoolean();
+        executor.execute(() -> {
+            try {
+                Thread.sleep(10_000);
+            } catch (InterruptedException e) {
+                LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(50));
+                finished.set(true);
+            }
+        }, RequestExecutorTest::noop);
+
+        executor.stop();
+
+        assertTrue(finished.get());
+    }
+
+    @Test
+    void stopFailsWhenWorkerIgnoresInterrupt() {
+        final var executor = new RequestExecutor("worker", 1, QueueType.ARRAY, 8, 0, 100);
+        final var release = new CountDownLatch(1);
+        executor.execute(() -> awaitIgnoringInterrupts(release), RequestExecutorTest::noop);
+        try {
+            assertThrows(IllegalStateException.class, executor::stop);
+        } finally {
+            release.countDown();
+        }
+    }
+
     private static void noop() {
+    }
+
+    private static void awaitIgnoringInterrupts(CountDownLatch latch) {
+        while (latch.getCount() > 0) {
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(1));
+        }
     }
 
     private static boolean await(CountDownLatch latch) {

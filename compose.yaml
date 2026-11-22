@@ -1,56 +1,94 @@
+x-server: &server
+  build: .
+  image: hl-server
+  environment: &server-env
+    DATA_DIR: /var/lib/highload
+    FLUSH_THRESHOLD_MB: ${FLUSH_THRESHOLD_MB:-16}
+    WORKERS: ${WORKERS:-}
+    COORDINATORS: ${COORDINATORS:-}
+    QUEUE_CAPACITY: ${QUEUE_CAPACITY:-}
+    QUEUE_TYPE: ${QUEUE_TYPE:-}
+    QUEUE_TIMEOUT_MS: ${QUEUE_TIMEOUT_MS:-}
+    SELECTORS: ${SELECTORS:-}
+    VNODES: ${VNODES:-}
+    PROXY_TIMEOUT_MS: ${PROXY_TIMEOUT_MS:-}
+    JAVA_OPTS: >-
+      -Xms${HEAP:-128m}
+      -Xmx${HEAP:-128m}
+      -XX:+AlwaysPreTouch
+      -XX:+PrintFlagsFinal
+      -XX:+ExitOnOutOfMemoryError
+      -XX:+HeapDumpOnOutOfMemoryError
+      -XX:HeapDumpPath=/tmp
+      --enable-native-access=ALL-UNNAMED
+      --sun-misc-unsafe-memory-access=allow
+      -Xlog:gc:stdout
+      -XX:+PerfDisableSharedMem
+      ${GC_OPTS:-}
+  cpus: ${CPUS:-1}
+  # Keep memswap_limit equal to mem_limit: no swap
+  mem_limit: ${MEM_LIMIT:-256m}
+  memswap_limit: ${MEM_LIMIT:-256m}
+  stop_grace_period: 30s
+  cap_add:
+    - SYS_ADMIN
+  security_opt:
+    - seccomp=unconfined
+
 services:
   server:
-    build: .
-    image: hl-server
+    <<: *server
     container_name: hl-server
     ports:
       - "8080:8080"
-    environment:
-      DATA_DIR: /var/lib/highload
-      FLUSH_THRESHOLD_MB: ${FLUSH_THRESHOLD_MB:-16}
-      WORKERS: ${WORKERS:-}
-      QUEUE_CAPACITY: ${QUEUE_CAPACITY:-}
-      QUEUE_TYPE: ${QUEUE_TYPE:-}
-      QUEUE_TIMEOUT_MS: ${QUEUE_TIMEOUT_MS:-}
-      SELECTORS: ${SELECTORS:-}
-      JAVA_OPTS: >-
-        -Xms${HEAP:-128m}
-        -Xmx${HEAP:-128m}
-        -XX:+AlwaysPreTouch
-        -XX:+PrintFlagsFinal
-        -XX:+ExitOnOutOfMemoryError
-        -XX:+HeapDumpOnOutOfMemoryError
-        -XX:HeapDumpPath=/tmp
-        --enable-native-access=ALL-UNNAMED
-        --sun-misc-unsafe-memory-access=allow
-        -Xlog:gc:stdout
-        -XX:+PerfDisableSharedMem
-        ${GC_OPTS:-}
     volumes:
       - data:/var/lib/highload
-    cpus: ${CPUS:-1}
     cpuset: ${CPUSET:-0,1}
-    # Keep memswap_limit equal to mem_limit: no swap
-    mem_limit: ${MEM_LIMIT:-256m}
-    memswap_limit: ${MEM_LIMIT:-256m}
-    stop_grace_period: 30s
-    cap_add:
-      - SYS_ADMIN
-    security_opt:
-      - seccomp=unconfined
+
+  # docker compose --profile cluster up -d node1 node2
+  node1:
+    <<: *server
+    profiles: [cluster]
+    container_name: hl-node1
+    ports:
+      - "8081:8080"
+    environment:
+      <<: *server-env
+      SELF_URL: http://node1:8080
+      CLUSTER_URLS: http://node1:8080,http://node2:8080
+    volumes:
+      - node1-data:/var/lib/highload
+    cpuset: ${NODE1_CPUSET:-0-3}
+
+  node2:
+    <<: *server
+    profiles: [cluster]
+    container_name: hl-node2
+    ports:
+      - "8082:8080"
+    environment:
+      <<: *server-env
+      SELF_URL: http://node2:8080
+      CLUSTER_URLS: http://node1:8080,http://node2:8080
+    volumes:
+      - node2-data:/var/lib/highload
+    cpuset: ${NODE2_CPUSET:-4-7}
 
   # docker compose --profile load run --rm -T wrk <args>
   wrk:
     profiles: [load]
     build:
-      context: reports/hw2/wrk
+      context: ${WRK_DIR:-reports/hw2/wrk}
       dockerfile: Dockerfile.wrk2
     image: hl-wrk2
     environment:
       KEYSPACE: ${KEYSPACE:-1000000}
+      NODES: ${NODES:-}
     volumes:
-      - ./reports/hw2/wrk:/wrk:ro
+      - ${WRK_DIR:-./reports/hw2/wrk}:/wrk:ro
     cpuset: ${WRK_CPUSET:-4-11}
 
 volumes:
   data:
+  node1-data:
+  node2-data:

@@ -19,7 +19,12 @@ import ru.vk.itmo.dao.Entry;
 
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
+import java.util.Optional;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.Supplier;
 
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -40,17 +45,23 @@ public class HttpServerImpl extends HttpServer {
     private static final Logger log = LoggerFactory.getLogger(HttpServerImpl.class);
 
     private final Dao<MemorySegment, Entry<MemorySegment>> dao;
-    private final RequestExecutor executor;
+    private final RequestExecutor storage;
+    private final RequestExecutor coordinators;
+    private final ClusterRouter router;
 
     public HttpServerImpl(
             ServiceConfig config,
             Dao<MemorySegment, Entry<MemorySegment>> dao,
-            RequestExecutor executor,
+            RequestExecutor storage,
+            RequestExecutor coordinators,
+            ClusterRouter router,
             int selectors
     ) throws IOException {
         super(httpServerConfig(config, selectors));
         this.dao = dao;
-        this.executor = executor;
+        this.storage = storage;
+        this.coordinators = coordinators;
+        this.router = router;
     }
 
     private static HttpServerConfig httpServerConfig(ServiceConfig config, int selectors) {
@@ -68,6 +79,7 @@ public class HttpServerImpl extends HttpServer {
 
     @Override
     public void handleRequest(Request request, HttpSession session) throws IOException {
+        final var executor = ClusterRouter.isProxied(request) ? storage : coordinators;
         if (executor == null) {
             super.handleRequest(request, session);
             return;
@@ -111,10 +123,68 @@ public class HttpServerImpl extends HttpServer {
 
     @Path("/v0/entity")
     @RequestMethod(METHOD_GET)
-    public Response get(final @Param(value = "id", required = true) String id) {
+    public Response get(final @Param(value = "id", required = true) String id, Request request) {
         if (id.isBlank()) {
             return new Response(BAD_REQUEST, EMPTY);
         }
+        final Optional<String> owner = router.remoteOwner(id, request);
+        if (owner.isPresent()) {
+            return router.forward(owner.get(), request);
+        }
+        return local(request, () -> read(id));
+    }
+
+    @Path("/v0/entity")
+    @RequestMethod(METHOD_PUT)
+    public Response put(final @Param(value = "id", required = true) String id, Request request) {
+        final var body = request.getBody();
+        if (id.isBlank() || body == null) {
+            return new Response(BAD_REQUEST, EMPTY);
+        }
+        final Optional<String> owner = router.remoteOwner(id, request);
+        return owner
+            .map(s -> router.forward(s, request))
+            .orElseGet(() -> local(request, () -> upsert(new BaseEntry<>(toMs(id), toMs(body)), CREATED)));
+    }
+
+    @Path("/v0/entity")
+    @RequestMethod(METHOD_DELETE)
+    public Response delete(@Param(value = "id", required = true) String id, Request request) {
+        if (id.isBlank()) {
+            return new Response(BAD_REQUEST, EMPTY);
+        }
+        final Optional<String> owner = router.remoteOwner(id, request);
+        return owner
+            .map(s -> router.forward(s, request))
+            .orElseGet(() -> local(request, () -> upsert(new BaseEntry<>(toMs(id), null), ACCEPTED)));
+    }
+
+    @Override
+    public void handleDefault(Request request, HttpSession session) throws IOException {
+        String status = "/v0/entity".equals(request.getPath()) ? METHOD_NOT_ALLOWED : BAD_REQUEST;
+        session.sendResponse(new Response(status, Response.EMPTY));
+    }
+
+    private Response local(Request request, Supplier<Response> operation) {
+        if (storage == null || ClusterRouter.isProxied(request)) {
+            return operation.get();
+        }
+        final FutureTask<Response> task = new FutureTask<>(operation::get);
+        try {
+            storage.execute(task, () -> task.cancel(false));
+            return task.get();
+        } catch (RejectedExecutionException | CancellationException e) {
+            return new Response(SERVICE_UNAVAILABLE, EMPTY);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new Response(SERVICE_UNAVAILABLE, EMPTY);
+        } catch (ExecutionException e) {
+            log.error("Local operation failed: {}", request.getURI(), e);
+            return new Response(INTERNAL_ERROR, EMPTY);
+        }
+    }
+
+    private Response read(String id) {
         try {
             final var entry = dao.get(toMs(id));
 
@@ -127,33 +197,6 @@ public class HttpServerImpl extends HttpServer {
             log.error("Get failed by key: {}", id, e);
             return new Response(INTERNAL_ERROR, EMPTY);
         }
-    }
-
-    @Path("/v0/entity")
-    @RequestMethod(METHOD_PUT)
-    public Response put(final @Param(value = "id", required = true) String id, Request request) {
-        final var body = request.getBody();
-        if (id.isBlank() || body == null) {
-            return new Response(BAD_REQUEST, EMPTY);
-        }
-
-        return upsert(new BaseEntry<>(toMs(id), toMs(body)), CREATED);
-    }
-
-    @Path("/v0/entity")
-    @RequestMethod(METHOD_DELETE)
-    public Response delete(@Param(value = "id", required = true) String id) {
-        if (id.isBlank()) {
-            return new Response(BAD_REQUEST, EMPTY);
-        }
-
-        return upsert(new BaseEntry<>(toMs(id), null), ACCEPTED);
-    }
-
-    @Override
-    public void handleDefault(Request request, HttpSession session) throws IOException {
-        String status = "/v0/entity".equals(request.getPath()) ? METHOD_NOT_ALLOWED : BAD_REQUEST;
-        session.sendResponse(new Response(status, Response.EMPTY));
     }
 
     private Response upsert(Entry<MemorySegment> entry, String successStatus) {
