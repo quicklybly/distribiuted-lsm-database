@@ -44,6 +44,7 @@ public class ServiceImpl implements Service {
 
     static final int DEFAULT_VNODES = 256;
     private static final int VNODES = intEnv("VNODES", DEFAULT_VNODES);
+    private static final int RANGE_CHUNK_BYTES = intEnv("RANGE_CHUNK_BYTES", 64 * 1024);
     private static final int PROXY_TIMEOUT_MS = intEnv("PROXY_TIMEOUT_MS", 1000);
     private static final NodeClientType NODE_CLIENT = enumEnv("NODE_CLIENT", NodeClientType.JDK);
     private static final int CLIENT_THREADS = intEnv("CLIENT_THREADS", Runtime.getRuntime().availableProcessors());
@@ -118,14 +119,16 @@ public class ServiceImpl implements Service {
         );
         log.info("Selectors: {}, workers: {}, coordinators: {}, queue: {} x {}, queue timeout: {} ms, "
                 + "vnodes: {}, node client: {}, client threads: {}, node connections: {}, node queue: {}, "
-                + "proxy timeout: {} ms, breaker: {}",
+                + "proxy timeout: {} ms, breaker: {}, range chunk: {} bytes",
             SELECTORS == 0 ? "default" : SELECTORS, WORKERS, COORDINATORS, QUEUE_TYPE, QUEUE_CAPACITY,
             QUEUE_TIMEOUT_MS, VNODES, NODE_CLIENT, CLIENT_THREADS, NODE_CONNECTIONS, NODE_QUEUE_CAPACITY,
-            PROXY_TIMEOUT_MS, BREAKER_ENABLED ? BREAKER : "disabled");
+            PROXY_TIMEOUT_MS, BREAKER_ENABLED ? BREAKER : "disabled", RANGE_CHUNK_BYTES);
         final LocalReplica local = new LocalReplica(dao);
         final ReplicaCoordinator coordinator =
             new ReplicaCoordinator(sharding, config.selfUrl(), router, local, workers);
-        server = new HttpServerImpl(config, coordinator, local, workers, coordinators, SELECTORS);
+        server = new HttpServerImpl(
+            config, coordinator, local, workers, coordinators, SELECTORS, RANGE_CHUNK_BYTES
+        );
         server.start();
         return CompletableFuture.completedFuture(null);
     }

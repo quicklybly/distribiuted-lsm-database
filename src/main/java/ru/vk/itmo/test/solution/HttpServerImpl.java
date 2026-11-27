@@ -9,16 +9,21 @@ import one.nio.http.Path;
 import one.nio.http.Request;
 import one.nio.http.RequestMethod;
 import one.nio.http.Response;
+import one.nio.net.Socket;
 import one.nio.server.AcceptorConfig;
+import one.nio.server.RejectedSessionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import ru.vk.itmo.ServiceConfig;
 import ru.vk.itmo.test.solution.replication.Quorum;
+import ru.vk.itmo.test.solution.stream.RangeStream;
+import ru.vk.itmo.test.solution.stream.StreamingSession;
 
 import javax.annotation.Nullable;
 import java.io.IOException;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 
 import static one.nio.http.Request.METHOD_DELETE;
@@ -28,17 +33,22 @@ import static one.nio.http.Response.BAD_REQUEST;
 import static one.nio.http.Response.EMPTY;
 import static one.nio.http.Response.INTERNAL_ERROR;
 import static one.nio.http.Response.METHOD_NOT_ALLOWED;
+import static one.nio.http.Response.OK;
 import static one.nio.http.Response.SERVICE_UNAVAILABLE;
 
 public class HttpServerImpl extends HttpServer {
 
     private static final Logger log = LoggerFactory.getLogger(HttpServerImpl.class);
 
+    private static final String ENTITY_PATH = "/v0/entity";
+    private static final String RANGE_PATH = "/v0/entities";
+
     private final ReplicaCoordinator coordinator;
     private final LocalReplica local;
     private final RequestExecutor storage;
     private final RequestExecutor coordinators;
     private final int clusterSize;
+    private final int rangeChunkBytes;
 
     public HttpServerImpl(
             ServiceConfig config,
@@ -46,7 +56,8 @@ public class HttpServerImpl extends HttpServer {
             LocalReplica local,
             @Nullable RequestExecutor storage,
             @Nullable RequestExecutor coordinators,
-            int selectors
+            int selectors,
+            int rangeChunkBytes
     ) throws IOException {
         super(httpServerConfig(config, selectors));
         this.coordinator = coordinator;
@@ -54,6 +65,7 @@ public class HttpServerImpl extends HttpServer {
         this.storage = storage;
         this.coordinators = coordinators;
         this.clusterSize = config.clusterUrls().size();
+        this.rangeChunkBytes = rangeChunkBytes;
     }
 
     private static HttpServerConfig httpServerConfig(ServiceConfig config, int selectors) {
@@ -70,8 +82,14 @@ public class HttpServerImpl extends HttpServer {
     }
 
     @Override
+    public HttpSession createSession(Socket socket) throws RejectedSessionException {
+        return new StreamingSession(socket, this);
+    }
+
+    @Override
     public void handleRequest(Request request, HttpSession session) throws IOException {
-        final var executor = LocalReplica.PATH.equals(request.getPath()) ? storage : coordinators;
+        final String path = request.getPath();
+        final var executor = LocalReplica.PATH.equals(path) || RANGE_PATH.equals(path) ? storage : coordinators;
         if (executor == null) {
             super.handleRequest(request, session);
             return;
@@ -103,7 +121,7 @@ public class HttpServerImpl extends HttpServer {
         }
     }
 
-    @Path("/v0/entity")
+    @Path(ENTITY_PATH)
     @RequestMethod(METHOD_GET)
     public void get(
             @Param(value = "id", required = true) String id,
@@ -119,7 +137,7 @@ public class HttpServerImpl extends HttpServer {
         reply(session, Quorum.parse(ack, from, clusterSize).map(quorum -> coordinator.get(id, quorum, request)));
     }
 
-    @Path("/v0/entity")
+    @Path(ENTITY_PATH)
     @RequestMethod(METHOD_PUT)
     public void put(
             @Param(value = "id", required = true) String id,
@@ -137,7 +155,7 @@ public class HttpServerImpl extends HttpServer {
                 .map(quorum -> coordinator.upsert(id, body, quorum, request)));
     }
 
-    @Path("/v0/entity")
+    @Path(ENTITY_PATH)
     @RequestMethod(METHOD_DELETE)
     public void delete(
             @Param(value = "id", required = true) String id,
@@ -151,6 +169,27 @@ public class HttpServerImpl extends HttpServer {
             return;
         }
         reply(session, Quorum.parse(ack, from, clusterSize).map(quorum -> coordinator.delete(id, quorum, request)));
+    }
+
+    @Path(RANGE_PATH)
+    @RequestMethod(METHOD_GET)
+    public void range(
+            @Param(value = "start", required = true) String start,
+            @Param("end") @Nullable String end,
+            HttpSession session
+    ) throws IOException {
+        if (start.isBlank() || (end != null && end.isBlank())) {
+            send(session, badRequest());
+            return;
+        }
+        final var streamingSession = (StreamingSession) session;
+        final Executor chunkExecutor = storage == null
+                ? Runnable::run
+                : task -> storage.execute(task, streamingSession::scheduleClose);
+        final var stream = new RangeStream(streamingSession, local.range(start, end), chunkExecutor, rangeChunkBytes);
+        final var headers = new Response(OK);
+        headers.addHeader("Transfer-Encoding: chunked");
+        stream.start(headers);
     }
 
     @SuppressWarnings("FutureReturnValueIgnored")
@@ -193,7 +232,8 @@ public class HttpServerImpl extends HttpServer {
 
     @Override
     public void handleDefault(Request request, HttpSession session) throws IOException {
-        String status = "/v0/entity".equals(request.getPath()) ? METHOD_NOT_ALLOWED : BAD_REQUEST;
+        final String path = request.getPath();
+        final String status = ENTITY_PATH.equals(path) || RANGE_PATH.equals(path) ? METHOD_NOT_ALLOWED : BAD_REQUEST;
         session.sendResponse(new Response(status, Response.EMPTY));
     }
 

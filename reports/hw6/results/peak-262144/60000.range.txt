@@ -1,0 +1,51 @@
+Initialised 2 threads in 2 ms.
+Running 1m test @ http://hl-server:8080
+  2 threads and 10 connections
+  Thread calibration: mean lat.: 1333.401ms, rate sampling interval: 3571ms
+  Thread calibration: mean lat.: 1604.505ms, rate sampling interval: 3684ms
+  Thread Stats   Avg      Stdev     Max   +/- Stdev
+    Latency   940.76ms  311.72ms   1.48s    70.00%
+    Req/Sec     0.37      0.48     1.00    100.00%
+  Latency Distribution (HdrHistogram - Recorded Latency)
+ 50.000%  939.01ms
+ 75.000%    1.13s 
+ 90.000%    1.40s 
+ 99.000%    1.48s 
+ 99.900%    1.48s 
+ 99.990%    1.48s 
+ 99.999%    1.48s 
+100.000%    1.48s 
+
+  Detailed Percentile spectrum:
+       Value   Percentile   TotalCount 1/(1-Percentile)
+
+     253.951     0.000000            1         1.00
+     453.887     0.100000            5         1.11
+     684.543     0.200000           10         1.25
+     782.847     0.300000           15         1.43
+     859.647     0.400000           20         1.67
+     939.007     0.500000           25         2.00
+    1009.151     0.550000           28         2.22
+    1047.551     0.600000           30         2.50
+    1062.911     0.650000           33         2.86
+    1091.583     0.700000           35         3.33
+    1125.375     0.750000           38         4.00
+    1137.663     0.775000           39         4.44
+    1189.887     0.800000           40         5.00
+    1231.871     0.825000           42         5.71
+    1257.471     0.850000           43         6.67
+    1351.679     0.875000           44         8.00
+    1399.807     0.887500           45         8.89
+    1399.807     0.900000           45        10.00
+    1404.927     0.912500           46        11.43
+    1442.815     0.925000           47        13.33
+    1442.815     0.937500           47        16.00
+    1479.679     0.943750           50        17.78
+    1479.679     1.000000           50          inf
+#[Mean    =      940.763, StdDeviation   =      311.718]
+#[Max     =     1478.656, Total count    =           50]
+#[Buckets =           27, SubBuckets     =         2048]
+----------------------------------------------------------
+  60 requests in 1.00m, 128.29GB read
+Requests/sec:      1.00
+Transfer/sec:      2.13GB

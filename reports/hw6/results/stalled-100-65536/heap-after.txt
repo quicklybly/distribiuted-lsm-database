@@ -1,0 +1,5 @@
+Connected to remote JVM
+JVM response code = 0
+garbage-first heap   total reserved 2097152K, committed 2097152K, used 5662K [0x0000000080000000, 0x0000000100000000)
+ region size 1024K, 0 young (0K), 0 survivors (0K)
+

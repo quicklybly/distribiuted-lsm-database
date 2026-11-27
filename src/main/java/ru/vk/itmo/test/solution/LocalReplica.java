@@ -6,8 +6,12 @@ import org.slf4j.LoggerFactory;
 import ru.vk.itmo.dao.BaseEntry;
 import ru.vk.itmo.dao.Dao;
 import ru.vk.itmo.dao.Entry;
+import ru.vk.itmo.test.solution.replication.VersionedValue;
 
+import javax.annotation.Nullable;
 import java.lang.foreign.MemorySegment;
+import java.util.Iterator;
+import java.util.NoSuchElementException;
 
 import static java.lang.foreign.ValueLayout.JAVA_BYTE;
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -55,7 +59,49 @@ final class LocalReplica {
         }
     }
 
+    Iterator<Entry<MemorySegment>> range(String start, @Nullable String end) {
+        return new LiveValues(dao.get(key(start), end == null ? null : key(end)));
+    }
+
     private static MemorySegment key(String id) {
         return MemorySegment.ofArray(id.getBytes(UTF_8));
+    }
+
+    private static final class LiveValues implements Iterator<Entry<MemorySegment>> {
+
+        private final Iterator<Entry<MemorySegment>> stored;
+        private Entry<MemorySegment> next;
+
+        LiveValues(Iterator<Entry<MemorySegment>> stored) {
+            this.stored = stored;
+            advance();
+        }
+
+        private void advance() {
+            next = null;
+            while (stored.hasNext()) {
+                final Entry<MemorySegment> entry = stored.next();
+                final VersionedValue value = VersionedValue.decode(entry.value());
+                if (!value.tombstone()) {
+                    next = new BaseEntry<>(entry.key(), value.value());
+                    return;
+                }
+            }
+        }
+
+        @Override
+        public boolean hasNext() {
+            return next != null;
+        }
+
+        @Override
+        public Entry<MemorySegment> next() {
+            if (next == null) {
+                throw new NoSuchElementException();
+            }
+            final Entry<MemorySegment> result = next;
+            advance();
+            return result;
+        }
     }
 }

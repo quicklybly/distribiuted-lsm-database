@@ -23,7 +23,10 @@ public record VersionedValue(long timestamp, boolean tombstone, MemorySegment va
     }
 
     public static VersionedValue decode(byte[] stored) {
-        final MemorySegment segment = MemorySegment.ofArray(stored);
+        return decode(MemorySegment.ofArray(stored));
+    }
+
+    public static VersionedValue decode(MemorySegment segment) {
         return new VersionedValue(
                 segment.get(TIMESTAMP, 0),
                 segment.get(ValueLayout.JAVA_BYTE, FLAG_OFFSET) == TOMBSTONE,

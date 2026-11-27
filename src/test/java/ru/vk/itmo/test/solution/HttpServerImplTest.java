@@ -12,6 +12,7 @@ import ru.vk.itmo.dao.Entry;
 import ru.vk.itmo.test.solution.breaker.CircuitBreaker;
 import ru.vk.itmo.test.solution.client.JdkNodeClient;
 import ru.vk.itmo.test.solution.sharding.ShardingStrategy;
+import ru.vk.itmo.test.solution.stream.StreamingSession;
 
 import java.io.IOException;
 import java.lang.foreign.MemorySegment;
@@ -192,12 +193,12 @@ class HttpServerImplTest {
                 RequestExecutor workers,
                 RequestExecutor coordinators
         ) throws IOException {
-            super(config, coordinator, local, workers, coordinators, 1);
+            super(config, coordinator, local, workers, coordinators, 1, 64 * 1024);
         }
 
         @Override
         public HttpSession createSession(Socket socket) throws RejectedSessionException {
-            return new HttpSession(socket, this) {
+            return new StreamingSession(socket, this) {
                 @Override
                 public synchronized void sendResponse(Response response) throws IOException {
                     writers.add(Thread.currentThread().getName());
