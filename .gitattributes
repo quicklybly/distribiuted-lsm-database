@@ -4,3 +4,4 @@ reports/hw3/results/*.tar.xz filter=lfs diff=lfs merge=lfs -text
 reports/hw4/results/*.tar.xz filter=lfs diff=lfs merge=lfs -text
 reports/hw5/results/*.tar.xz filter=lfs diff=lfs merge=lfs -text
 reports/hw6/results/*.tar.xz filter=lfs diff=lfs merge=lfs -text
+reports/bonus/results/*.tar.xz filter=lfs diff=lfs merge=lfs -text

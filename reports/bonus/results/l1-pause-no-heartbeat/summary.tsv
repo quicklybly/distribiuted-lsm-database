@@ -1,0 +1,4 @@
+phase	target_rps	actual_rps	p50	p90	p99	p99.9	max	non2xx	5xx	sock_err
+healthy	40000	39948.38	1.72ms	3.11ms	11.04ms	14.86ms	19.42ms	0	0	0
+outage	40000	39969.29	1.62ms	4.85ms	14.74ms	20.75ms	28.85ms	0	0	0
+recovery	40000	39864.47	2.22ms	8.42ms	40.29ms	66.56ms	85.38ms	0	0	0

@@ -137,6 +137,33 @@ class ReferenceDaoAutoCompactionTest {
     }
 
     @Test
+    void compactsAfterEverythingWasRemoved() throws Exception {
+        final Config config = new Config(dir, NO_AUTO_FLUSH);
+        try (ReferenceDao dao = new ReferenceDao(config, 3)) {
+            dao.upsert(entry("a", "a1"));
+            flushAndAwait(dao, 1);
+            dao.upsert(entry("b", "b1"));
+            flushAndAwait(dao, 2);
+            dao.upsert(entry("a", null));
+            dao.upsert(entry("b", null));
+            dao.flush();
+            await(() -> dataFiles().equals(List.of("1.data")), this::files);
+            assertEquals(0, Files.size(dir.resolve("1.data")));
+
+            dao.upsert(entry("c", "c1"));
+            flushAndAwait(dao, 4);
+            dao.upsert(entry("d", "d1"));
+            dao.flush();
+            await(() -> dataFiles().equals(List.of("1.data")) && sizeOf("1.data") > 0, this::files);
+
+            assertNull(value(dao, "a"));
+            assertNull(value(dao, "b"));
+            assertEquals("c1", value(dao, "c"));
+            assertEquals("d1", value(dao, "d"));
+        }
+    }
+
+    @Test
     void explicitCompactionIgnoresThreshold() throws Exception {
         final Config config = new Config(dir, NO_AUTO_FLUSH);
         writeTable(config, 3, "key1", "value1");
@@ -240,6 +267,14 @@ class ReferenceDaoAutoCompactionTest {
     private void flushAndAwait(final ReferenceDao dao, final int sequence) throws Exception {
         dao.flush();
         await(() -> Files.exists(dir.resolve(sequence + ".data")), this::files);
+    }
+
+    private long sizeOf(final String file) {
+        try {
+            return Files.size(dir.resolve(file));
+        } catch (IOException e) {
+            return -1;
+        }
     }
 
     private List<String> dataFiles() {

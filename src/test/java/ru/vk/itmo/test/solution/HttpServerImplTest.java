@@ -11,6 +11,8 @@ import ru.vk.itmo.dao.Dao;
 import ru.vk.itmo.dao.Entry;
 import ru.vk.itmo.test.solution.breaker.CircuitBreaker;
 import ru.vk.itmo.test.solution.client.JdkNodeClient;
+import ru.vk.itmo.test.solution.liveness.Heartbeat;
+import ru.vk.itmo.test.solution.liveness.Liveness;
 import ru.vk.itmo.test.solution.sharding.ShardingStrategy;
 import ru.vk.itmo.test.solution.stream.StreamingSession;
 
@@ -26,6 +28,7 @@ import java.time.Duration;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Optional;
 import java.util.Queue;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.CountDownLatch;
@@ -34,6 +37,7 @@ import java.util.concurrent.locks.LockSupport;
 
 import static java.net.HttpURLConnection.HTTP_CREATED;
 import static java.net.HttpURLConnection.HTTP_NOT_FOUND;
+import static java.net.HttpURLConnection.HTTP_OK;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -41,6 +45,7 @@ class HttpServerImplTest {
 
     private static final int PROXY_TIMEOUT_MS = 5_000;
     private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(1);
+    private static final long GENERATION = 1_234_567_890_123L;
 
     private final HttpClient client = HttpClient.newHttpClient();
 
@@ -101,6 +106,35 @@ class HttpServerImplTest {
         }
     }
 
+    @Test
+    void pingIsAnsweredWhileStorageIsBlocked(@TempDir Path dir) throws Exception {
+        try (Cluster cluster = cluster(dir, 1)) {
+            final var blocked = client.sendAsync(put(cluster.b(), "b1"), HttpResponse.BodyHandlers.discarding());
+            assertTrue(cluster.b().dao().upsertStarted.await(10, TimeUnit.SECONDS));
+
+            final HttpRequest ping = HttpRequest.newBuilder(URI.create(cluster.b().url() + Heartbeat.PATH))
+                    .timeout(PROBE_TIMEOUT)
+                    .GET()
+                    .build();
+            final HttpResponse<byte[]> response = client.send(ping, HttpResponse.BodyHandlers.ofByteArray());
+
+            assertEquals(HTTP_OK, response.statusCode());
+            assertEquals(Optional.of(GENERATION), Heartbeat.decodeGeneration(response.body()));
+            assertEquals(List.of(), List.copyOf(cluster.b().dao().readers));
+            assertEquals(List.of(), List.copyOf(cluster.b().server().pings));
+
+            final HttpRequest announcing = HttpRequest.newBuilder(URI.create(cluster.b().url() + Heartbeat.PATH
+                            + "?from=http%3A%2F%2Fpeer%3A1&generation=42"))
+                    .timeout(PROBE_TIMEOUT)
+                    .GET()
+                    .build();
+            assertEquals(HTTP_OK, status(announcing));
+            assertEquals(List.of("http://peer:1@42"), List.copyOf(cluster.b().server().pings));
+            cluster.b().dao().release.countDown();
+            assertEquals(HTTP_CREATED, blocked.get(10, TimeUnit.SECONDS).statusCode());
+        }
+    }
+
     private void assertServedWhileBlocked(BlockingDao dao, HttpRequest blocking, HttpRequest probe)
             throws Exception {
         final var blocked = client.sendAsync(blocking, HttpResponse.BodyHandlers.discarding());
@@ -134,9 +168,10 @@ class HttpServerImplTest {
         final ClusterRouter router = new ClusterRouter(cluster, url,
                 new JdkNodeClient(cluster, 2, 4, 16, PROXY_TIMEOUT_MS), _ -> CircuitBreaker.DISABLED);
         final LocalReplica local = new LocalReplica(dao);
-        final ReplicaCoordinator coordinator = new ReplicaCoordinator(sharding, url, router, local, workerPool);
+        final ReplicaCoordinator coordinator = new ReplicaCoordinator(sharding, url, router, local, workerPool,
+                Optional.empty(), Liveness.ALWAYS_ALIVE);
         final RecordingServer server = new RecordingServer(new ServiceConfig(port, url, cluster, dir), coordinator,
-                local, workerPool, coordinators);
+                local, workerPool, coordinators, new ConcurrentLinkedQueue<>());
         server.start();
         return new Node(url, server, workerPool, coordinators, router, dao);
     }
@@ -179,21 +214,28 @@ class HttpServerImplTest {
             BlockingDao dao
     ) {
         void stop() {
-            ServiceImpl.stopAll(server, workers, coordinators, router, dao);
+            ServiceImpl.stopAll(List.of(
+                    ServiceImpl.stopPool(coordinators), ServiceImpl.stopPool(workers), server::stop, router,
+                    ServiceImpl.closeDao(dao)
+            ));
         }
     }
 
     private static final class RecordingServer extends HttpServerImpl {
         final Queue<String> writers = new ConcurrentLinkedQueue<>();
+        final Queue<String> pings;
 
         RecordingServer(
                 ServiceConfig config,
                 ReplicaCoordinator coordinator,
                 LocalReplica local,
                 RequestExecutor workers,
-                RequestExecutor coordinators
+                RequestExecutor coordinators,
+                Queue<String> pings
         ) throws IOException {
-            super(config, coordinator, local, workers, coordinators, 1, 64 * 1024);
+            super(config, coordinator, local, workers, coordinators, 1, 64 * 1024, GENERATION,
+                    (node, generation) -> pings.add(node + "@" + generation));
+            this.pings = pings;
         }
 
         @Override

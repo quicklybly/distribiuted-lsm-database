@@ -1,0 +1,164 @@
+@startuml hints-sequence
+title Hinted handoff: events, schedulers and a round interrupted by DOWN
+
+skinparam sequenceMessageAlign left
+skinparam responseMessageBelowArrow true
+skinparam BoxPadding 6
+
+box "request path" #F5F5F5
+  participant "ReplicaCoordinator\n(coordinator worker)" as RC
+end box
+
+box "liveness" #EAF2FB
+  participant "Heartbeat\n<<thread: heartbeat>>\nevery HEARTBEAT_INTERVAL_MS" as HB
+  participant "HttpServerImpl\n<<selector>>\nGET /v0/internal/ping" as PING
+  participant "FailureDetector" as FD
+end box
+
+box "hints" #EEF7EC
+  participant "HintDispatcher\n(LivenessListener)" as HD
+  participant "<<thread: hint-dispatcher>>\nscheduler\nevery HINT_INTERVAL_MS" as SCH
+  participant "HintStore\n(DAO + pending flags)" as HS
+  participant "HintSender\n<<pool: hint-sender-N>>" as SND
+end box
+
+participant "Target replica B" as B
+
+== Startup ==
+HS -> HS : pending[B] = true for every target\n(hints may be left over from a previous run)
+HD -> FD : subscribe(this)
+HD -> SCH : scheduleWithFixedDelay(tick)
+
+== B is DOWN: writes leave hints ==
+HB -> FD : check()
+FD -> FD : silent > failureDetectionMs\nup[B] = false
+FD -> HD : onDown(B)
+note right of HD : no-op: a running round\nchecks liveness before each batch
+RC -> FD : isAlive(B)?
+FD --> RC : false
+RC -> HS : store(B, id, versioned bytes)
+HS -> HS : upsert key (B, id, timestamp)\npending[B] = true
+RC -> RC : count 503 for B
+note over RC : a reachable B that answers 5xx\nis hinted the same way
+
+== B comes back UP ==
+alt our ping reaches B
+  HB -> B : GET ping?from=A&generation=gA
+  B --> HB : 200, body = gB
+  HB -> FD : heard(B, gB)\n(on the heartbeat client's thread)
+else B pings us first
+  B -> PING : GET ping?from=B&generation=gB
+  PING -> FD : heard(B, gB)\n(on the selector)
+end
+FD -> FD : up[B] was false, or generation changed\nup[B] = true
+FD -> HD : onUp(B)
+HD -> HS : isPending(B)?
+HS --> HD : true
+HD -> SCH : execute(startRound(B))
+note right of HD : returns at once,\nthe event thread is never blocked
+
+== Round on the hint-dispatcher thread ==
+SCH -> SCH : startRound(B)\nrounds.putIfAbsent(B, done)
+SCH -> HS : takePending(B)
+HS --> SCH : true (flag is now false)
+
+group batch, cursor = start of B's hints
+  SCH -> FD : isAlive(B)?
+  FD --> SCH : true
+  SCH -> HS : pending(B, cursor, HINT_BATCH)
+  HS --> SCH : hints sorted by (id, timestamp)
+  SCH -> HS : expired(hint) for hints older than HINT_TTL_MS
+  SCH -> SCH : collapse: one group per id,\nsend only the newest hint
+  par one send per group
+    SCH -> SND : send(B, id, newest value)
+    SND -> B : PUT /v0/internal/entity?id=...
+    B --> SND : 201
+    SND -> HS : delivered(hint) for the whole group
+  end
+  SND -> SCH : allOf done, all delivered\n(whenComplete runs on the sender thread)\ncontinueOrFinish
+  SCH -> SCH : schedule(nextBatch, HINT_BATCH_PAUSE_MS)\ncursor = last key of the batch
+end
+
+== B goes DOWN in the middle of the round ==
+alt B dies while a batch is in flight
+  SCH -> SND : send(B, ...)
+  SND -> B : PUT
+  B -x SND : connection refused / timeout
+  SND -> SCH : allOf done, some sends false\n(groups that got 201 stay deleted)
+  SCH -> HS : markPending(B)
+  SCH -> SCH : finish: rounds.remove(B, done)\ndone.complete(null)
+else detector marks B DOWN between batches
+  HB -> FD : check()
+  FD -> HD : onDown(B)
+  note right of HD : no-op
+  SCH -> SCH : nextBatch fires after the pause
+  SCH -> FD : isAlive(B)?
+  FD --> SCH : false
+  SCH -> HS : markPending(B)
+  SCH -> SCH : finish
+end
+note over HS : undelivered hints stay in the store,\nnew writes for B keep adding hints
+
+== B is UP again ==
+alt the previous round already finished
+  FD -> HD : onUp(B)
+  HD -> SCH : execute(startRound(B))
+  SCH -> SCH : new round from the start of what is left
+else UP arrived while the old round was still finishing
+  FD -> HD : onUp(B)
+  HD -> SCH : execute(startRound(B))
+  SCH -> SCH : putIfAbsent fails, the event is dropped
+  SCH -> SCH : the old round fails and calls markPending(B)
+  ... at most HINT_INTERVAL_MS ...
+  SCH -> SCH : tick(): isPending(B) && isAlive(B)\nstartRound(B)
+end
+
+== Shutdown ==
+HD -> HD : close(): closed = true
+HD -> SCH : shutdown, wait for running rounds\n(stopTimeoutMs), then shutdownNow
+@enduml
+
+@startuml hints-round
+title HintDispatcher round for one target
+
+start
+:onUp(target) or tick();
+if (closed, or nothing pending?) then (yes)
+  stop
+endif
+:startRound on the hint-dispatcher thread;
+if (another round for the target is running?) then (yes)
+  :return, tick() picks the target up later;
+  stop
+endif
+if (takePending(target) cleared a set flag?) then (no)
+  :finish;
+  stop
+endif
+:cursor = start of the target's hints;
+repeat
+  if (closed, or !isAlive(target)?) then (yes)
+    :markPending;
+    :finish;
+    stop
+  endif
+  :read up to HINT_BATCH hints after the cursor;
+  if (empty?) then (yes)
+    :finish;
+    stop
+  endif
+  :expire hints older than HINT_TTL_MS;
+  :collapse groups by id,\nsend the newest hint of each group in parallel;
+  :wait for all sends (allOf);
+  if (every send got 201?) then (no)
+    :markPending\n(delivered groups stay deleted);
+    :finish;
+    stop
+  endif
+  :cursor = last key of the batch;
+  :pause HINT_BATCH_PAUSE_MS\n(scheduled on the hint-dispatcher thread);
+repeat while (batch was full?) is (yes)
+-> no;
+:finish: rounds.remove, log hints/s,\ndone.complete;
+stop
+@enduml

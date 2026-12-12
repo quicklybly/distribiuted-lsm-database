@@ -34,11 +34,54 @@ public record VersionedValue(long timestamp, boolean tombstone, MemorySegment va
         );
     }
 
+    public static long timestamp(MemorySegment stored) {
+        return stored.get(TIMESTAMP, 0);
+    }
+
+    public static long timestamp(byte[] stored) {
+        return timestamp(MemorySegment.ofArray(stored));
+    }
+
+    public static boolean isTombstone(MemorySegment stored) {
+        return stored.get(ValueLayout.JAVA_BYTE, FLAG_OFFSET) == TOMBSTONE;
+    }
+
+    public static boolean wellFormed(MemorySegment stored) {
+        return stored.byteSize() >= HEADER;
+    }
+
+    public static int compareStored(MemorySegment left, MemorySegment right) {
+        final int byHeader = compareHeaders(timestamp(left), isTombstone(left), timestamp(right), isTombstone(right));
+        return byHeader != 0 ? byHeader : compareBytes(left, HEADER, right, HEADER);
+    }
+
     public boolean newerThan(VersionedValue other) {
-        if (timestamp != other.timestamp) {
-            return timestamp > other.timestamp;
+        final int byHeader = compareHeaders(timestamp, tombstone, other.timestamp, other.tombstone);
+        return (byHeader != 0 ? byHeader : compareBytes(value, 0, other.value, 0)) > 0;
+    }
+
+    private static int compareHeaders(long leftTs, boolean leftTombstone, long rightTs, boolean rightTombstone) {
+        final int byTimestamp = Long.compare(leftTs, rightTs);
+        return byTimestamp != 0 ? byTimestamp : Boolean.compare(leftTombstone, rightTombstone);
+    }
+
+    private static int compareBytes(MemorySegment left, long leftFrom, MemorySegment right, long rightFrom) {
+        final long mismatch = MemorySegment.mismatch(
+                left, leftFrom, left.byteSize(), right, rightFrom, right.byteSize()
+        );
+        if (mismatch == -1L) {
+            return 0;
         }
-        return tombstone && !other.tombstone;
+        if (mismatch == left.byteSize() - leftFrom) {
+            return -1;
+        }
+        if (mismatch == right.byteSize() - rightFrom) {
+            return 1;
+        }
+        return Byte.compareUnsigned(
+                left.get(ValueLayout.JAVA_BYTE, leftFrom + mismatch),
+                right.get(ValueLayout.JAVA_BYTE, rightFrom + mismatch)
+        );
     }
 
     private static byte[] header(long timestamp, byte flag, int valueLength) {

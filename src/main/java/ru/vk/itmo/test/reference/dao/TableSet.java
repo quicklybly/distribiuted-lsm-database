@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicLong;
 /**
  * Data set in various tables.
  *
- * @author incubos
+ * @author incubos, quicklybly
  */
 final class TableSet {
     final MemTable memTable;
@@ -22,24 +22,30 @@ final class TableSet {
     final MemTable flushingTable;
     // From freshest to oldest
     final List<SSTable> ssTables;
+    private final EntryReconciler reconciler;
 
     private TableSet(
             final MemTable memTable,
             final AtomicLong memTableSize,
             final MemTable flushingTable,
-            final List<SSTable> ssTables) {
+            final List<SSTable> ssTables,
+            final EntryReconciler reconciler) {
         this.memTable = memTable;
         this.memTableSize = memTableSize;
         this.flushingTable = flushingTable;
         this.ssTables = ssTables;
+        this.reconciler = reconciler;
     }
 
-    static TableSet from(final List<SSTable> ssTables) {
+    static TableSet from(
+            final List<SSTable> ssTables,
+            final EntryReconciler reconciler) {
         return new TableSet(
                 new MemTable(),
                 new AtomicLong(),
                 null,
-                ssTables);
+                ssTables,
+                reconciler);
     }
 
     int nextSequence() {
@@ -62,7 +68,8 @@ final class TableSet {
                 new MemTable(),
                 new AtomicLong(),
                 memTable,
-                ssTables);
+                ssTables,
+                reconciler);
     }
 
     TableSet flushed(final SSTable flushed) {
@@ -73,7 +80,8 @@ final class TableSet {
                 memTable,
                 memTableSize,
                 null,
-                newSSTables);
+                newSSTables,
+                reconciler);
     }
 
     TableSet compacted(
@@ -95,7 +103,8 @@ final class TableSet {
                 memTable,
                 memTableSize,
                 flushingTable,
-                newSsTables);
+                newSsTables,
+                reconciler);
     }
 
     Iterator<Entry<MemorySegment>> get(
@@ -142,11 +151,15 @@ final class TableSet {
         return switch (iterators.size()) {
             case 0 -> Collections.emptyIterator();
             case 1 -> iterators.get(0);
-            default -> new MergingEntryIterator(iterators);
+            default -> new MergingEntryIterator(iterators, reconciler);
         };
     }
 
     Entry<MemorySegment> get(final MemorySegment key) {
+        if (!reconciler.newestLayerWins()) {
+            return reconciledGet(key);
+        }
+
         // Slightly optimized version not to pollute the heap
 
         // First check MemTable
@@ -178,12 +191,35 @@ final class TableSet {
         return null;
     }
 
+    private Entry<MemorySegment> reconciledGet(final MemorySegment key) {
+        Entry<MemorySegment> result = memTable.get(key);
+        if (flushingTable != null) {
+            result = reconcile(flushingTable.get(key), result);
+        }
+        for (final SSTable ssTable : ssTables) {
+            result = reconcile(ssTable.get(key), result);
+        }
+        return result == null ? null : swallowTombstone(result);
+    }
+
+    private Entry<MemorySegment> reconcile(
+            final Entry<MemorySegment> older,
+            final Entry<MemorySegment> newer) {
+        if (older == null) {
+            return newer;
+        }
+        if (newer == null) {
+            return older;
+        }
+        return reconciler.reconcile(older, newer);
+    }
+
     private static Entry<MemorySegment> swallowTombstone(final Entry<MemorySegment> entry) {
         return entry.value() == null ? null : entry;
     }
 
-    Entry<MemorySegment> upsert(final Entry<MemorySegment> entry) {
-        return memTable.upsert(entry);
+    long upsert(final Entry<MemorySegment> entry) {
+        return memTable.upsert(entry, reconciler);
     }
 
     Iterator<Entry<MemorySegment>> allSSTableEntries() {
@@ -192,14 +228,14 @@ final class TableSet {
 
         for (int i = 0; i < ssTables.size(); i++) {
             final SSTable ssTable = ssTables.get(i);
-            final Iterator<Entry<MemorySegment>> ssTableIterator =
-                    ssTable.get(null, null);
-            iterators.add(
-                    new WeightedPeekingEntryIterator(
-                            i,
-                            ssTableIterator));
+            final Iterator<Entry<MemorySegment>> ssTableIterator = ssTable.get(null, null);
+            if (ssTableIterator.hasNext()) {
+                iterators.add(new WeightedPeekingEntryIterator(i, ssTableIterator));
+            }
         }
 
-        return new MergingEntryIterator(iterators);
+        return iterators.isEmpty()
+                ? Collections.emptyIterator()
+                : new MergingEntryIterator(iterators, reconciler);
     }
 }

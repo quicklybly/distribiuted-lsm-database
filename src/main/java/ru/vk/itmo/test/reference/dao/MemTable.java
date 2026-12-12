@@ -10,20 +10,20 @@ import java.util.concurrent.ConcurrentSkipListMap;
 /**
  * Memory table.
  *
- * @author incubos
+ * @author incubos, quicklybly
  */
 final class MemTable {
     private final NavigableMap<MemorySegment, Entry<MemorySegment>> map =
-            new ConcurrentSkipListMap<>(
-                    MemorySegmentComparator.INSTANCE);
+        new ConcurrentSkipListMap<>(
+            MemorySegmentComparator.INSTANCE);
 
     boolean isEmpty() {
         return map.isEmpty();
     }
 
     Iterator<Entry<MemorySegment>> get(
-            final MemorySegment from,
-            final MemorySegment to) {
+        final MemorySegment from,
+        final MemorySegment to) {
         if (from == null && to == null) {
             // All
             return map.values().iterator();
@@ -43,7 +43,37 @@ final class MemTable {
         return map.get(key);
     }
 
-    Entry<MemorySegment> upsert(final Entry<MemorySegment> entry) {
-        return map.put(entry.key(), entry);
+    long upsert(final Entry<MemorySegment> entry, final EntryReconciler reconciler) {
+        if (reconciler.newestLayerWins()) {
+            return sizeOf(entry) - sizeOf(map.put(entry.key(), entry));
+        }
+
+        final Replaced replaced = new Replaced();
+        final Entry<MemorySegment> winner =
+            map.merge(
+                entry.key(),
+                entry,
+                (old, fresh) -> {
+                    replaced.previous = old;
+                    return reconciler.reconcile(old, fresh);
+                }
+            );
+        return sizeOf(winner) - sizeOf(replaced.previous);
+    }
+
+    static long sizeOf(final Entry<MemorySegment> entry) {
+        if (entry == null) {
+            return 0L;
+        }
+
+        if (entry.value() == null) {
+            return entry.key().byteSize();
+        }
+
+        return entry.key().byteSize() + entry.value().byteSize();
+    }
+
+    private static final class Replaced {
+        private Entry<MemorySegment> previous;
     }
 }

@@ -1,0 +1,16 @@
+# syntax=docker/dockerfile:1
+
+FROM debian:bookworm-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates git libssl-dev zlib1g-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY wrk2-patch.sh /wrk2-patch.sh
+RUN git clone --depth 1 https://github.com/kinvolk/wrk2.git /wrk2 \
+    && /wrk2-patch.sh /wrk2/src/wrk.c \
+    && make -C /wrk2 -j"$(nproc)"
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends libssl3 zlib1g \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /wrk2/wrk /usr/local/bin/wrk2
+ENTRYPOINT ["wrk2"]

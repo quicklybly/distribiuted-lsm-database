@@ -16,6 +16,9 @@
 #      BREAKER_CONSECUTIVE_FAILURES, BREAKER_BACKOFF_MS, BREAKER_MAX_BACKOFF_MS (unset: server defaults),
 #      ACK / FROM (replication query parameters, unset: server default 2/3),
 #      FAIL (stop | pause, unset: none) and FAIL_NODE (default hl-node3): the node is stopped / paused after the warmup,
+#      HINTS_ENABLED, HINT_INTERVAL_MS, HINT_BATCH, HINT_BATCH_PAUSE_MS, HINT_TTL_MS, HINTS_FLUSH_THRESHOLD_MB,
+#      HINTS_COMPACTION_THRESHOLD (hinted handoff, unset: server defaults),
+#      HEARTBEAT_INTERVAL_MS (0: failure detector off), FAILURE_DETECTION_MS (liveness, unset: server defaults),
 #      QUEUE_CAPACITY, QUEUE_TYPE, QUEUE_TIMEOUT_MS, SELECTORS, VNODES, PROXY_TIMEOUT_MS (unset: server defaults),
 #      MB (flush threshold, default 128), GC (serial | g1 | g1p<ms>, default g1p10),
 #      MEM_LIMIT / HEAP / CPUS per node (default 4g / 2g / 4),
@@ -50,6 +53,10 @@ export BREAKER_FAILURE_PERCENT=${BREAKER_FAILURE_PERCENT:-} BREAKER_BACKOFF_MS=$
 export BREAKER_CONSECUTIVE_FAILURES=${BREAKER_CONSECUTIVE_FAILURES:-} BREAKER_MAX_BACKOFF_MS=${BREAKER_MAX_BACKOFF_MS:-}
 export CONNECTIONS=${CONNECTIONS:-96} THREADS=${THREADS:-6} WRK_CPUSET=${WRK_CPUSET:-12-15}
 export ACK=${ACK:-} FROM=${FROM:-}
+export HINTS_ENABLED=${HINTS_ENABLED:-} HINT_INTERVAL_MS=${HINT_INTERVAL_MS:-} HINT_BATCH=${HINT_BATCH:-}
+export HINT_BATCH_PAUSE_MS=${HINT_BATCH_PAUSE_MS:-} HINT_TTL_MS=${HINT_TTL_MS:-}
+export HINTS_FLUSH_THRESHOLD_MB=${HINTS_FLUSH_THRESHOLD_MB:-} HINTS_COMPACTION_THRESHOLD=${HINTS_COMPACTION_THRESHOLD:-}
+export HEARTBEAT_INTERVAL_MS=${HEARTBEAT_INTERVAL_MS:-} FAILURE_DETECTION_MS=${FAILURE_DETECTION_MS:-}
 FAIL=${FAIL:-}
 FAIL_NODE=${FAIL_NODE:-hl-node3}
 
@@ -273,6 +280,12 @@ done
         "breaker_window_ms=${BREAKER_WINDOW_MS:-default} breaker_min_calls=${BREAKER_MIN_CALLS:-default}" \
         "breaker_failure_percent=${BREAKER_FAILURE_PERCENT:-default} breaker_backoff_ms=${BREAKER_BACKOFF_MS:-default}" \
         "breaker_consecutive_failures=${BREAKER_CONSECUTIVE_FAILURES:-default} breaker_max_backoff_ms=${BREAKER_MAX_BACKOFF_MS:-default}"
+    echo "hints_enabled=${HINTS_ENABLED:-default} hint_interval_ms=${HINT_INTERVAL_MS:-default}" \
+        "hint_batch=${HINT_BATCH:-default} hint_batch_pause_ms=${HINT_BATCH_PAUSE_MS:-default}" \
+        "hint_ttl_ms=${HINT_TTL_MS:-default} hints_flush_threshold_mb=${HINTS_FLUSH_THRESHOLD_MB:-default}" \
+        "hints_compaction_threshold=${HINTS_COMPACTION_THRESHOLD:-default}"
+    echo "heartbeat_interval_ms=${HEARTBEAT_INTERVAL_MS:-default}" \
+        "failure_detection_ms=${FAILURE_DETECTION_MS:-default}"
     echo "git_head=$(git -C "$ROOT" rev-parse --short HEAD) src_hash=$(cd "$ROOT" && find src/main -type f | sort | xargs cat | md5 2> /dev/null || true)"
     echo "connections=$CONNECTIONS threads=$THREADS wrk_mode=$WRK_MODE wrk_cpuset=$WRK_CPUSET nodes=${NODES:-url}"
     echo "warmup=${WARMUP:-none} compact_first=${COMPACT_FIRST:-default}"
@@ -285,6 +298,8 @@ done
             "probes_failed=$(grep -c 'probe failed, failing fast' "$log")" \
             "recovered=$(grep -c 'is available again' "$log")"
         echo "$c: shutdown: $(grep -o 'DAO closed in [0-9]* ms' "$log" | tail -1)"
+        echo "$c: $(grep -o 'Hints: .*' "$log" | tail -1)"
+        echo "$c: down_events=$(grep -c 'is DOWN, not heard' "$log") up_events=$(grep -c 'is UP, generation' "$log")"
     done
 } > "$out/meta.txt"
 

@@ -73,6 +73,28 @@ class AckCollectorTest {
     }
 
     @Test
+    void equalTimestampPicksGreaterBytesInEitherOrder() {
+        for (final List<String> order : List.of(List.of("x", "y"), List.of("y", "x"))) {
+            final AckCollector collector = AckCollector.reads(new Quorum(2, 2));
+            for (final String body : order) {
+                collector.accept(value(7, body));
+            }
+            assertArrayEquals("y".getBytes(UTF_8), collector.result().join().getBody(), order.toString());
+        }
+    }
+
+    @Test
+    void equalTimestampLongerValueWinsOnPrefix() {
+        for (final List<String> order : List.of(List.of("ab", "abc"), List.of("abc", "ab"))) {
+            final AckCollector collector = AckCollector.reads(new Quorum(2, 2));
+            for (final String body : order) {
+                collector.accept(value(7, body));
+            }
+            assertArrayEquals("abc".getBytes(UTF_8), collector.result().join().getBody(), order.toString());
+        }
+    }
+
+    @Test
     void readReturnsNotFoundForNewestTombstone() {
         final AckCollector collector = AckCollector.reads(new Quorum(2, 2));
         collector.accept(value(1, "old"));

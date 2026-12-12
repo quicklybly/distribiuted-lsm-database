@@ -12,15 +12,20 @@ import java.util.Queue;
 /**
  * Merges entry {@link Iterator}s.
  *
- * @author incubos
+ * @author incubos, quicklybly
  */
 final class MergingEntryIterator implements Iterator<Entry<MemorySegment>> {
     private final Queue<WeightedPeekingEntryIterator> iterators;
+    private final EntryReconciler reconciler;
 
-    MergingEntryIterator(final List<WeightedPeekingEntryIterator> iterators) {
+    MergingEntryIterator(
+            final List<WeightedPeekingEntryIterator> iterators,
+            final EntryReconciler reconciler
+    ) {
         assert iterators.stream().allMatch(WeightedPeekingEntryIterator::hasNext);
 
         this.iterators = new PriorityQueue<>(iterators);
+        this.reconciler = reconciler;
     }
 
     @Override
@@ -35,7 +40,7 @@ final class MergingEntryIterator implements Iterator<Entry<MemorySegment>> {
         }
 
         final WeightedPeekingEntryIterator top = iterators.remove();
-        final Entry<MemorySegment> result = top.next();
+        Entry<MemorySegment> result = top.next();
 
         if (top.hasNext()) {
             // Not exhausted
@@ -50,7 +55,7 @@ final class MergingEntryIterator implements Iterator<Entry<MemorySegment>> {
                 break;
             }
 
-            // Skip entries with the same key
+            // Fold entries with the same key
             final Entry<MemorySegment> entry = iterator.peek();
             if (MemorySegmentComparator.INSTANCE.compare(result.key(), entry.key()) != 0) {
                 // Reached another key
@@ -59,8 +64,8 @@ final class MergingEntryIterator implements Iterator<Entry<MemorySegment>> {
 
             // Drop
             iterators.remove();
-            // Skip
-            iterator.next();
+            // Fold the older version into the result
+            result = reconciler.reconcile(iterator.next(), result);
             if (iterator.hasNext()) {
                 // Not exhausted
                 iterators.add(iterator);

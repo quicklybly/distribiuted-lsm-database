@@ -22,7 +22,7 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 /**
  * Reference implementation of {@link Dao}.
  *
- * @author incubos
+ * @author incubos, quicklybly
  */
 public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
     public static final int DEFAULT_COMPACTION_THRESHOLD = 4;
@@ -59,6 +59,13 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
     public ReferenceDao(
             final Config config,
             final int compactionThreshold) throws IOException {
+        this(config, compactionThreshold, EntryReconciler.RECENCY);
+    }
+
+    public ReferenceDao(
+            final Config config,
+            final int compactionThreshold,
+            final EntryReconciler reconciler) throws IOException {
         this.config = config;
         this.compactionThreshold = compactionThreshold;
 
@@ -71,7 +78,8 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
         this.tableSet =
                 TableSet.from(
                         SSTables.discover(
-                                config.basePath()));
+                                config.basePath()),
+                        reconciler);
         this.nextSequence = new AtomicInteger(tableSet.nextSequence());
 
         if (tableSet.ssTables.size() >= compactionThreshold) {
@@ -105,11 +113,8 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
                 throw new IllegalStateException("Can't keep up with flushing!");
             }
 
-            // Upsert
-            final Entry<MemorySegment> previous = tableSet.upsert(entry);
-
-            // Update size estimate
-            final long size = tableSet.memTableSize.addAndGet(sizeOf(entry) - sizeOf(previous));
+            // Upsert and update size estimate
+            final long size = tableSet.memTableSize.addAndGet(tableSet.upsert(entry));
             autoFlush = size > config.flushThresholdBytes();
         } finally {
             lock.readLock().unlock();
@@ -120,20 +125,8 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
         }
     }
 
-    private static long sizeOf(final Entry<MemorySegment> entry) {
-        if (entry == null) {
-            return 0L;
-        }
-
-        if (entry.value() == null) {
-            return entry.key().byteSize();
-        }
-
-        return entry.key().byteSize() + entry.value().byteSize();
-    }
-
     private void initiateFlush(final boolean auto) {
-        flusher.submit(() -> {
+        flusher.execute(logged("Flush", () -> {
             final TableSet currentTableSet;
             lock.writeLock().lock();
             try {
@@ -193,7 +186,17 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
             if (autoCompact) {
                 initiateCompaction(true);
             }
-        }).state();
+        }));
+    }
+
+    private static Runnable logged(final String name, final Runnable task) {
+        return () -> {
+            try {
+                task.run();
+            } catch (RuntimeException e) {
+                log.error("{} failed", name, e);
+            }
+        };
     }
 
     @Override
@@ -207,7 +210,7 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
     }
 
     private void initiateCompaction(final boolean auto) {
-        compactor.submit(() -> {
+        compactor.execute(logged("Compaction", () -> {
             final TableSet currentTableSet;
             lock.writeLock().lock();
             try {
@@ -306,7 +309,7 @@ public class ReferenceDao implements Dao<MemorySegment, Entry<MemorySegment>> {
                     "Compacted {} SSTables in {} ms",
                     currentTableSet.ssTables.size(),
                     (System.nanoTime() - startNanos) / 1_000_000);
-        }).state();
+        }));
     }
 
     @Override

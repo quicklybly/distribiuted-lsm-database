@@ -17,6 +17,10 @@ public class ServiceInfo {
         this.client = client;
     }
 
+    public Service service() {
+        return service;
+    }
+
     public String url() {
         return config.selfUrl();
     }

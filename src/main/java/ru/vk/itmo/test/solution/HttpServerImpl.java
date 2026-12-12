@@ -15,17 +15,21 @@ import one.nio.server.RejectedSessionException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import ru.vk.itmo.ServiceConfig;
+import ru.vk.itmo.test.solution.liveness.Heartbeat;
 import ru.vk.itmo.test.solution.replication.Quorum;
 import ru.vk.itmo.test.solution.stream.RangeStream;
 import ru.vk.itmo.test.solution.stream.StreamingSession;
 
 import javax.annotation.Nullable;
 import java.io.IOException;
+import java.net.URLDecoder;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.function.ObjLongConsumer;
 
+import static java.nio.charset.StandardCharsets.UTF_8;
 import static one.nio.http.Request.METHOD_DELETE;
 import static one.nio.http.Request.METHOD_GET;
 import static one.nio.http.Request.METHOD_PUT;
@@ -49,6 +53,8 @@ public class HttpServerImpl extends HttpServer {
     private final RequestExecutor coordinators;
     private final int clusterSize;
     private final int rangeChunkBytes;
+    private final byte[] generation;
+    private final ObjLongConsumer<String> pinged;
 
     public HttpServerImpl(
             ServiceConfig config,
@@ -57,7 +63,9 @@ public class HttpServerImpl extends HttpServer {
             @Nullable RequestExecutor storage,
             @Nullable RequestExecutor coordinators,
             int selectors,
-            int rangeChunkBytes
+            int rangeChunkBytes,
+            long generation,
+            ObjLongConsumer<String> pinged
     ) throws IOException {
         super(httpServerConfig(config, selectors));
         this.coordinator = coordinator;
@@ -66,6 +74,8 @@ public class HttpServerImpl extends HttpServer {
         this.coordinators = coordinators;
         this.clusterSize = config.clusterUrls().size();
         this.rangeChunkBytes = rangeChunkBytes;
+        this.generation = Heartbeat.encodeGeneration(generation);
+        this.pinged = pinged;
     }
 
     private static HttpServerConfig httpServerConfig(ServiceConfig config, int selectors) {
@@ -89,6 +99,11 @@ public class HttpServerImpl extends HttpServer {
     @Override
     public void handleRequest(Request request, HttpSession session) throws IOException {
         final String path = request.getPath();
+        if (Heartbeat.PATH.equals(path) && request.getMethod() == METHOD_GET) {
+            ping(request);
+            session.sendResponse(new Response(OK, generation));
+            return;
+        }
         final var executor = LocalReplica.PATH.equals(path) || RANGE_PATH.equals(path) ? storage : coordinators;
         if (executor == null) {
             super.handleRequest(request, session);
@@ -99,6 +114,19 @@ public class HttpServerImpl extends HttpServer {
             executor.execute(() -> process(request, session), () -> expire(session));
         } catch (RejectedExecutionException e) {
             session.sendResponse(new Response(SERVICE_UNAVAILABLE, EMPTY));
+        }
+    }
+
+    private void ping(Request request) {
+        final String from = request.getParameter(Heartbeat.FROM_PARAM);
+        final String sender = request.getParameter(Heartbeat.GENERATION_PARAM);
+        if (from == null || sender == null) {
+            return;
+        }
+        try {
+            pinged.accept(URLDecoder.decode(from, UTF_8), Long.parseLong(sender));
+        } catch (IllegalArgumentException e) {
+            log.debug("Malformed ping {}", request.getURI(), e);
         }
     }
 
